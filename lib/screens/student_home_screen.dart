@@ -1,0 +1,1022 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../core/constants/gym_schedule.dart';
+import '../core/theme/app_theme.dart';
+import '../models/booking_model.dart';
+import '../models/user_model.dart';
+import '../models/workout_models.dart';
+import '../services/alarm_sound_player.dart';
+import '../services/auth_service.dart';
+import '../services/gym_data_service.dart';
+import '../widgets/brand_widgets.dart';
+import '../widgets/student_profile_tab.dart';
+
+/// Pantalla principal para los alumnos de Bonobos Gym.
+/// Integra:
+/// 1) Registro de ejercicios, pesos y repeticiones (guardado local + Firebase).
+/// 2) Cronómetro de descanso programable (90s, 120s, 180s) con alarma.
+/// 3) Reserva de horarios por día con fecha (ej. "Lun 26"), aforo de 15 y
+///    cancelación con mínimo 3 horas de anticipación.
+/// 4) Perfil de usuario con foto (cámara/galería), estadísticas y cambio de clave.
+class StudentHomeScreen extends StatefulWidget {
+  final GymUserModel user;
+  final AuthService authService;
+  final GymDataService gymDataService;
+  final VoidCallback onLogout;
+
+  const StudentHomeScreen({
+    super.key,
+    required this.user,
+    required this.authService,
+    required this.gymDataService,
+    required this.onLogout,
+  });
+
+  @override
+  State<StudentHomeScreen> createState() => _StudentHomeScreenState();
+}
+
+class _StudentHomeScreenState extends State<StudentHomeScreen> {
+  int _currentTabIndex = 0;
+
+  // --- Estado de Rutina y Avances ---
+  bool _loadingExercises = true;
+  List<AssignedExerciseModel> _exercises = [];
+  // Mapa exerciseId -> lista de series editables del día
+  final Map<String, List<SetLogEntry>> _sessionSetsByExercise = {};
+  // Mapa exerciseId -> último registro guardado (para ver estado isSynced)
+  final Map<String, WorkoutProgressLogModel> _savedLogsByExercise = {};
+
+  // --- Estado del Cronómetro de Descanso ---
+  Timer? _restTimer;
+  int _selectedPresetSeconds = 120;
+  int _remainingSeconds = 120;
+  bool _isTimerRunning = false;
+  bool _alarmTriggered = false;
+  final AlarmSoundPlayer _alarmPlayer = AlarmSoundPlayer();
+
+  // --- Estado de Horarios y Reservas ---
+  late List<DateTime> _weekDays;
+  int _selectedDayIndex = 0;
+  // Mapa slotId -> lista de reservas del bloque (simula/combina ocupantes del aforo)
+  final Map<String, List<GymBookingModel>> _slotBookings = {};
+  final Set<String> _myBookedSlotIds = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _initWeekDays();
+    _loadInitialData();
+  }
+
+  @override
+  void dispose() {
+    _restTimer?.cancel();
+    _alarmPlayer.dispose();
+    super.dispose();
+  }
+
+  /// Genera 7 días consecutivos a partir de hoy para mostrar "Lun 26", "Mar 27", etc.
+  void _initWeekDays() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    _weekDays = List.generate(7, (i) => today.add(Duration(days: i)));
+  }
+
+  /// Carga ejercicios asignados, intenta sincronizar pendientes y prepara series base.
+  Future<void> _loadInitialData() async {
+    if (mounted) setState(() => _loadingExercises = true);
+
+    List<AssignedExerciseModel> loaded = [];
+    try {
+      await widget.gymDataService.syncPendingWorkoutLogs();
+      loaded = await widget.gymDataService.getExercisesForStudent(
+        widget.user.uid,
+      );
+    } catch (_) {
+      // Si Firestore falla o no hay conexión, usamos la rutina base local
+    }
+
+    final exercisesToUse = loaded.isNotEmpty
+        ? loaded
+        : _defaultStarterExercises(widget.user.uid);
+
+    for (final ex in exercisesToUse) {
+      _sessionSetsByExercise[ex.id] = List.generate(
+        ex.targetSets,
+        (index) => SetLogEntry(
+          setNumber: index + 1,
+          weightKg: ex.suggestedWeightKg,
+          reps: _parseInitialReps(ex.targetReps),
+          completed: false,
+        ),
+      );
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _exercises = exercisesToUse;
+      _loadingExercises = false;
+    });
+  }
+
+  List<AssignedExerciseModel> _defaultStarterExercises(String uid) {
+    final now = DateTime.now();
+    return [
+      AssignedExerciseModel(
+        id: 'ex_press_banca',
+        studentUid: uid,
+        name: 'Press Banca Plano',
+        muscleGroup: 'Pecho',
+        targetSets: 4,
+        targetReps: '10',
+        suggestedWeightKg: 60,
+        restSeconds: 120,
+        notes: 'Controla la bajada en 2 segundos.',
+        assignedDate: now,
+      ),
+      AssignedExerciseModel(
+        id: 'ex_sentadilla',
+        studentUid: uid,
+        name: 'Sentadilla en Barra',
+        muscleGroup: 'Piernas',
+        targetSets: 4,
+        targetReps: '8',
+        suggestedWeightKg: 80,
+        restSeconds: 180,
+        notes: 'Mantén torso firme y profundidad cómoda.',
+        assignedDate: now,
+      ),
+      AssignedExerciseModel(
+        id: 'ex_remo_polea',
+        studentUid: uid,
+        name: 'Remo en Polea Baja',
+        muscleGroup: 'Espalda',
+        targetSets: 3,
+        targetReps: '12',
+        suggestedWeightKg: 50,
+        restSeconds: 90,
+        notes: 'Aprieta escápulas al final de cada repetición.',
+        assignedDate: now,
+      ),
+    ];
+  }
+
+  int _parseInitialReps(String targetReps) {
+    final match = RegExp(r'\d+').firstMatch(targetReps);
+    return match != null ? int.tryParse(match.group(0)!) ?? 10 : 10;
+  }
+
+  // ---------------------------------------------------------------------------
+  // LÓGICA DE REGISTRO DE SERIES Y SINCRONIZACIÓN
+  // ---------------------------------------------------------------------------
+
+  void _updateSetValues({
+    required String exerciseId,
+    required int setIndex,
+    double? weightKg,
+    int? reps,
+    bool? completed,
+    int? exerciseRestSeconds,
+  }) {
+    final currentList = _sessionSetsByExercise[exerciseId];
+    if (currentList == null || setIndex >= currentList.length) return;
+
+    final updatedItem = currentList[setIndex].copyWith(
+      weightKg: weightKg,
+      reps: reps,
+      completed: completed,
+    );
+
+    setState(() {
+      currentList[setIndex] = updatedItem;
+    });
+
+    // Si el alumno marca la serie como completada, iniciamos el cronómetro de descanso
+    if (completed == true) {
+      _startTimer(seconds: exerciseRestSeconds ?? _selectedPresetSeconds);
+    }
+  }
+
+  Future<void> _saveExerciseProgress(AssignedExerciseModel exercise) async {
+    final sets = _sessionSetsByExercise[exercise.id] ?? [];
+    final today = DateTime.now();
+    final logId =
+        '${widget.user.uid}_${exercise.id}_${today.year}_${today.month}_${today.day}';
+
+    final log = WorkoutProgressLogModel(
+      id: logId,
+      studentUid: widget.user.uid,
+      exerciseId: exercise.id,
+      exerciseName: exercise.name,
+      date: today,
+      sets: sets,
+      updatedAt: DateTime.now(),
+      isSynced: false,
+    );
+
+    // Guarda en el equipo móvil y luego sincroniza con Firebase
+    final saved = await widget.gymDataService.saveWorkoutProgress(log);
+
+    if (!mounted) return;
+    setState(() {
+      _savedLogsByExercise[exercise.id] = saved;
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: AppTheme.surfaceDark,
+        content: Text(
+          saved.isSynced
+              ? 'Guardado en equipo y sincronizado con Firebase ✓'
+              : 'Guardado en el equipo (pendiente de sync con Firebase)',
+          style: const TextStyle(color: AppTheme.textWhite),
+        ),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // LÓGICA DEL CRONÓMETRO DE DESCANSO (90s, 120s, 180s + ALARMA)
+  // ---------------------------------------------------------------------------
+
+  void _selectPreset(int seconds) {
+    _restTimer?.cancel();
+    _alarmPlayer.stop();
+    setState(() {
+      _selectedPresetSeconds = seconds;
+      _remainingSeconds = seconds;
+      _isTimerRunning = false;
+      _alarmTriggered = false;
+    });
+  }
+
+  void _adjustSeconds(int delta) {
+    final next = (_remainingSeconds + delta).clamp(15, 600);
+    setState(() {
+      _remainingSeconds = next;
+      _alarmTriggered = false;
+    });
+  }
+
+  void _startTimer({int? seconds}) {
+    _restTimer?.cancel();
+    _alarmPlayer.stop();
+    setState(() {
+      if (seconds != null) {
+        _selectedPresetSeconds = seconds;
+        _remainingSeconds = seconds;
+      } else if (_remainingSeconds <= 0) {
+        _remainingSeconds = _selectedPresetSeconds;
+      }
+      _isTimerRunning = true;
+      _alarmTriggered = false;
+    });
+
+    _restTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_remainingSeconds > 1) {
+        setState(() => _remainingSeconds--);
+      } else {
+        timer.cancel();
+        _triggerAlarm();
+      }
+    });
+  }
+
+  void _pauseTimer() {
+    _restTimer?.cancel();
+    setState(() => _isTimerRunning = false);
+  }
+
+  void _resetTimer() {
+    _restTimer?.cancel();
+    _alarmPlayer.stop();
+    setState(() {
+      _isTimerRunning = false;
+      _alarmTriggered = false;
+      _remainingSeconds = _selectedPresetSeconds;
+    });
+  }
+
+  /// Dispara gorila.mp3, señal sonora del sistema y vibración al llegar a 0.
+  Future<void> _triggerAlarm() async {
+    HapticFeedback.heavyImpact();
+    SystemSound.play(SystemSoundType.alert);
+    try {
+      await _alarmPlayer.playAlarm(assetPath: 'sounds/gorila.mp3');
+    } catch (_) {
+      // Si falla el reproductor de audio, el sonido del sistema y vibración ya actuaron
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _remainingSeconds = 0;
+      _isTimerRunning = false;
+      _alarmTriggered = true;
+    });
+  }
+
+  String _formatCountdown(int totalSeconds) {
+    final mins = (totalSeconds ~/ 60).toString().padLeft(2, '0');
+    final secs = (totalSeconds % 60).toString().padLeft(2, '0');
+    return '$mins:$secs';
+  }
+
+  // ---------------------------------------------------------------------------
+  // LÓGICA DE RESERVAS Y CANCELACIÓN (AFORO 15 / ANTICIPACIÓN 3 HORAS)
+  // ---------------------------------------------------------------------------
+
+  Future<void> _toggleSlotBooking(DateTime day, GymTimeSlot slot) async {
+    final alreadyBooked = _myBookedSlotIds.contains(slot.id);
+    final currentList = _slotBookings[slot.id] ?? [];
+
+    if (alreadyBooked) {
+      // Validar regla de cancelación mínima de 3 horas antes del bloque
+      final allowed = GymSchedule.canCancelBooking(
+        bookingDate: day,
+        slot: slot,
+      );
+      if (!allowed) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: AppTheme.dangerRed,
+            content: Text(
+              'No puedes cancelar: faltan menos de 3 horas para el inicio del bloque.',
+            ),
+          ),
+        );
+        return;
+      }
+
+      await widget.gymDataService.cancelBooking(
+        '${widget.user.uid}_${slot.id}',
+      );
+      setState(() {
+        _myBookedSlotIds.remove(slot.id);
+        _slotBookings[slot.id] = currentList
+            .where((b) => b.studentUid != widget.user.uid)
+            .toList();
+      });
+      return;
+    }
+
+    // Validar aforo máximo de 15 personas
+    if (!GymSchedule.hasAvailableSpot(
+      currentReservedCount: currentList.length,
+      maxCapacity: slot.maxCapacity,
+    )) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text(
+            'Bloque completo: se alcanzó el aforo máximo de 15 personas.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    final booking = GymBookingModel(
+      id: '${widget.user.uid}_${slot.id}',
+      studentUid: widget.user.uid,
+      studentName: widget.user.displayName,
+      slotId: slot.id,
+      slotRangeText: slot.rangeText,
+      bookingDate: day,
+      slotStartDateTime: GymSchedule.slotStartDateTime(day, slot),
+      createdAt: DateTime.now(),
+      isSynced: false,
+    );
+
+    final savedBooking = await widget.gymDataService.createBooking(booking);
+
+    setState(() {
+      _myBookedSlotIds.add(slot.id);
+      _slotBookings[slot.id] = [...currentList, savedBooking];
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // CONSTRUCCIÓN DE UI
+  // ---------------------------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    final pages = [
+      _buildRoutineTab(),
+      _buildTimerTab(),
+      _buildScheduleTab(),
+      StudentProfileTab(
+        user: widget.user,
+        authService: widget.authService,
+        exercises: _exercises,
+        sessionSetsByExercise: _sessionSetsByExercise,
+        savedLogsByExercise: _savedLogsByExercise,
+        totalBookedSlots: _myBookedSlotIds.length,
+      ),
+    ];
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Row(
+          children: [
+            const BonobosLogoBadge(size: 38, showSubtitle: false),
+            const SizedBox(width: 10),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('BONOBOS GYM', style: TextStyle(fontSize: 15)),
+                Text(
+                  widget.user.displayName,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppTheme.acidLime,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Cerrar sesión',
+            icon: const Icon(Icons.logout, color: AppTheme.textMuted),
+            onPressed: () async {
+              await widget.authService.signOut();
+              widget.onLogout();
+            },
+          ),
+        ],
+      ),
+      body: Stack(
+        children: [
+          const GorillaWatermarkBackground(opacity: 0.06),
+          SafeArea(child: pages[_currentTabIndex]),
+        ],
+      ),
+      bottomNavigationBar: BottomNavigationBar(
+        currentIndex: _currentTabIndex,
+        backgroundColor: AppTheme.surfaceDark,
+        selectedItemColor: AppTheme.acidLime,
+        unselectedItemColor: AppTheme.textMuted,
+        type: BottomNavigationBarType.fixed,
+        onTap: (index) => setState(() => _currentTabIndex = index),
+        items: const [
+          BottomNavigationBarItem(
+            icon: Icon(Icons.fitness_center),
+            label: 'Rutina',
+          ),
+          BottomNavigationBarItem(icon: Icon(Icons.timer), label: 'Descanso'),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.calendar_month),
+            label: 'Horarios',
+          ),
+          BottomNavigationBarItem(icon: Icon(Icons.person), label: 'Perfil'),
+        ],
+      ),
+    );
+  }
+
+  /// Pestaña 1: Registro de ejercicios, pesos y repeticiones.
+  Widget _buildRoutineTab() {
+    if (_loadingExercises) {
+      return const Center(
+        child: CircularProgressIndicator(color: AppTheme.acidLime),
+      );
+    }
+
+    return ListView.separated(
+      padding: const EdgeInsets.all(16),
+      itemCount: _exercises.length + 1,
+      separatorBuilder: (_, __) => const SizedBox(height: 14),
+      itemBuilder: (context, index) {
+        if (index == 0) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'RUTINA DEL DÍA',
+                style: Theme.of(context).textTheme.headlineMedium,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Registra kilos y repeticiones. Se guarda en tu equipo y sincroniza con Firebase.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          );
+        }
+
+        final exercise = _exercises[index - 1];
+        final sets = _sessionSetsByExercise[exercise.id] ?? [];
+        final lastLog = _savedLogsByExercise[exercise.id];
+
+        return Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            exercise.name,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          Text(
+                            '${exercise.muscleGroup} · Meta: ${exercise.targetSets}x${exercise.targetReps} · Descanso: ${exercise.restSeconds}s',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (lastLog != null)
+                      Icon(
+                        lastLog.isSynced
+                            ? Icons.cloud_done
+                            : Icons.phone_android,
+                        color: lastLog.isSynced
+                            ? AppTheme.acidLime
+                            : AppTheme.warningAmber,
+                        size: 20,
+                      ),
+                  ],
+                ),
+                if (exercise.notes.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    exercise.notes,
+                    style: const TextStyle(
+                      color: AppTheme.acidLime,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+
+                // Filas de cada serie
+                ...List.generate(sets.length, (sIdx) {
+                  final s = sets[sIdx];
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 54,
+                          child: Text(
+                            'Serie ${s.setNumber}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: _NumberAdjustBox(
+                            label: 'KG',
+                            valueText: s.weightKg.toStringAsFixed(1),
+                            onDecrement: () => _updateSetValues(
+                              exerciseId: exercise.id,
+                              setIndex: sIdx,
+                              weightKg: (s.weightKg - 2.5).clamp(0, 500),
+                            ),
+                            onIncrement: () => _updateSetValues(
+                              exerciseId: exercise.id,
+                              setIndex: sIdx,
+                              weightKg: (s.weightKg + 2.5).clamp(0, 500),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _NumberAdjustBox(
+                            label: 'REPS',
+                            valueText: '${s.reps}',
+                            onDecrement: () => _updateSetValues(
+                              exerciseId: exercise.id,
+                              setIndex: sIdx,
+                              reps: (s.reps - 1).clamp(0, 100),
+                            ),
+                            onIncrement: () => _updateSetValues(
+                              exerciseId: exercise.id,
+                              setIndex: sIdx,
+                              reps: (s.reps + 1).clamp(0, 100),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        InkWell(
+                          onTap: () => _updateSetValues(
+                            exerciseId: exercise.id,
+                            setIndex: sIdx,
+                            completed: !s.completed,
+                            exerciseRestSeconds: exercise.restSeconds,
+                          ),
+                          borderRadius: BorderRadius.circular(10),
+                          child: Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: s.completed
+                                  ? AppTheme.acidLime
+                                  : AppTheme.backgroundBlack,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: s.completed
+                                    ? AppTheme.acidLime
+                                    : AppTheme.borderDark,
+                              ),
+                            ),
+                            child: Icon(
+                              Icons.check,
+                              color: s.completed
+                                  ? AppTheme.backgroundBlack
+                                  : AppTheme.textMuted,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+
+                const SizedBox(height: 6),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: () => _saveExerciseProgress(exercise),
+                    icon: const Icon(Icons.save_outlined, size: 18),
+                    label: const Text('GUARDAR AVANCE'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// Pestaña 2: Cronómetro de descanso programable (90s, 120s, 180s) con alarma.
+  Widget _buildTimerTab() {
+    final presets = [90, 120, 180];
+
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          children: [
+            Text(
+              'CRONÓMETRO DE DESCANSO',
+              style: Theme.of(context).textTheme.headlineMedium,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Selecciona 90s, 120s o 180s y programa tu descanso entre series.',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 20),
+
+            // Botones de tiempos programables
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: presets.map((sec) {
+                final selected = _selectedPresetSeconds == sec;
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: ChoiceChip(
+                    label: Text('${sec}s'),
+                    selected: selected,
+                    selectedColor: AppTheme.acidLime,
+                    backgroundColor: AppTheme.surfaceDark,
+                    labelStyle: TextStyle(
+                      color: selected
+                          ? AppTheme.backgroundBlack
+                          : AppTheme.textWhite,
+                      fontWeight: FontWeight.w800,
+                    ),
+                    onSelected: (_) => _selectPreset(sec),
+                  ),
+                );
+              }).toList(),
+            ),
+
+            const SizedBox(height: 28),
+
+            // Reloj circular
+            Container(
+              width: 210,
+              height: 210,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: AppTheme.surfaceDark,
+                border: Border.all(
+                  color: _alarmTriggered
+                      ? AppTheme.warningAmber
+                      : AppTheme.acidLime,
+                  width: 4,
+                ),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    _formatCountdown(_remainingSeconds),
+                    style: const TextStyle(
+                      fontSize: 44,
+                      fontWeight: FontWeight.w900,
+                      color: AppTheme.textWhite,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _alarmTriggered
+                        ? '¡TIEMPO CUMPLIDO!'
+                        : (_isTimerRunning ? 'DESCANSANDO...' : 'LISTO'),
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: _alarmTriggered
+                          ? AppTheme.warningAmber
+                          : AppTheme.acidLime,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 24),
+
+            // Ajuste rápido +/- 15 segundos
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                OutlinedButton(
+                  onPressed: () => _adjustSeconds(-15),
+                  child: const Text('-15s'),
+                ),
+                const SizedBox(width: 12),
+                OutlinedButton(
+                  onPressed: () => _adjustSeconds(15),
+                  child: const Text('+15s'),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 18),
+
+            // Controles principales
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                ElevatedButton.icon(
+                  onPressed: _isTimerRunning
+                      ? _pauseTimer
+                      : () => _startTimer(),
+                  icon: Icon(_isTimerRunning ? Icons.pause : Icons.play_arrow),
+                  label: Text(_isTimerRunning ? 'PAUSAR' : 'INICIAR'),
+                ),
+                const SizedBox(width: 12),
+                OutlinedButton.icon(
+                  onPressed: _resetTimer,
+                  icon: const Icon(Icons.replay),
+                  label: const Text('REINICIAR'),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 12),
+            TextButton.icon(
+              onPressed: _triggerAlarm,
+              icon: const Icon(Icons.alarm, color: AppTheme.acidLime),
+              label: const Text(
+                'Probar alarma de inicio/fin',
+                style: TextStyle(color: AppTheme.acidLime),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Pestaña 3: Selección de horarios por día con fecha, aforo 15 y regla 3h.
+  Widget _buildScheduleTab() {
+    final selectedDay = _weekDays[_selectedDayIndex];
+    final slots = GymSchedule.getSlotsForDate(selectedDay);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'HORARIOS',
+                style: Theme.of(context).textTheme.headlineMedium,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'L-V 08:00–22:30 · S-D 09:00–14:00 · Bloques ~1:40h · Máx 15 cupos · Cancela hasta 3h antes.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
+
+        // Selector horizontal de días con formato "Lun 26"
+        SizedBox(
+          height: 54,
+          child: ListView.separated(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            scrollDirection: Axis.horizontal,
+            itemCount: _weekDays.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            itemBuilder: (context, idx) {
+              final day = _weekDays[idx];
+              final isSelected = idx == _selectedDayIndex;
+              return GestureDetector(
+                onTap: () => setState(() => _selectedDayIndex = idx),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: isSelected
+                        ? AppTheme.acidLime
+                        : AppTheme.surfaceDark,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: isSelected
+                          ? AppTheme.acidLime
+                          : AppTheme.borderDark,
+                    ),
+                  ),
+                  child: Text(
+                    GymSchedule.formatDayWithDate(day),
+                    style: TextStyle(
+                      color: isSelected
+                          ? AppTheme.backgroundBlack
+                          : AppTheme.textWhite,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+
+        const SizedBox(height: 12),
+
+        // Lista de bloques del día seleccionado
+        Expanded(
+          child: ListView.separated(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+            itemCount: slots.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 10),
+            itemBuilder: (context, idx) {
+              final slot = slots[idx];
+              final bookedCount = (_slotBookings[slot.id] ?? []).length;
+              final isMine = _myBookedSlotIds.contains(slot.id);
+              final isFull = !GymSchedule.hasAvailableSpot(
+                currentReservedCount: bookedCount,
+                maxCapacity: slot.maxCapacity,
+              );
+              final canCancelNow = GymSchedule.canCancelBooking(
+                bookingDate: selectedDay,
+                slot: slot,
+              );
+
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${slot.label} · ${slot.rangeText}',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Aforo: $bookedCount / ${slot.maxCapacity} personas (${slot.durationMinutes} min)',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: isFull
+                                    ? AppTheme.dangerRed
+                                    : AppTheme.textMuted,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (isMine)
+                        OutlinedButton(
+                          onPressed: canCancelNow
+                              ? () => _toggleSlotBooking(selectedDay, slot)
+                              : null,
+                          style: OutlinedButton.styleFrom(
+                            side: BorderSide(
+                              color: canCancelNow
+                                  ? AppTheme.dangerRed
+                                  : AppTheme.borderDark,
+                            ),
+                          ),
+                          child: Text(
+                            canCancelNow ? 'CANCELAR' : '< 3H BLOQ.',
+                            style: TextStyle(
+                              color: canCancelNow
+                                  ? AppTheme.dangerRed
+                                  : AppTheme.textMuted,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 12,
+                            ),
+                          ),
+                        )
+                      else
+                        ElevatedButton(
+                          onPressed: isFull
+                              ? null
+                              : () => _toggleSlotBooking(selectedDay, slot),
+                          child: Text(isFull ? 'LLENO' : 'RESERVAR'),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Control compacto con botones `-` y `+` para ajustar kilos o repeticiones.
+class _NumberAdjustBox extends StatelessWidget {
+  final String label;
+  final String valueText;
+  final VoidCallback onDecrement;
+  final VoidCallback onIncrement;
+
+  const _NumberAdjustBox({
+    required this.label,
+    required this.valueText,
+    required this.onDecrement,
+    required this.onIncrement,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 40,
+      decoration: BoxDecoration(
+        color: AppTheme.backgroundBlack,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppTheme.borderDark),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          InkWell(
+            onTap: onDecrement,
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 6),
+              child: Icon(Icons.remove, size: 16, color: AppTheme.textMuted),
+            ),
+          ),
+          Text(
+            '$valueText $label',
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+          ),
+          InkWell(
+            onTap: onIncrement,
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 6),
+              child: Icon(Icons.add, size: 16, color: AppTheme.acidLime),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

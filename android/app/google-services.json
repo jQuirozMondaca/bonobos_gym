@@ -1,0 +1,54 @@
+{
+  "project_info": {
+    "project_number": "1011814999178",
+    "project_id": "bonobos-gym",
+    "storage_bucket": "bonobos-gym.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1011814999178:android:36c701aaacbcb446a7b973",
+        "android_client_info": {
+          "package_name": "cl.bonobosgym.bonobos_gym"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "1011814999178-0hk0o4l7euvnsfaj2s6l1vhasmamf5oc.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "cl.bonobosgym.bonobos_gym",
+            "certificate_hash": "48fa6750abb43ecd4427e6862d8cb9ec863c02d5"
+          }
+        },
+        {
+          "client_id": "1011814999178-e4fiv0qp31ftmpeqkjcohcggrsf9ftn8.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDVk1jBQ-2yzvFsnKkgaQhXyxJYhWmokSM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "1011814999178-e4fiv0qp31ftmpeqkjcohcggrsf9ftn8.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "1011814999178-0dvg50dkase829cnukg7ihuak4gp7k2d.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "cl.bonobosgym.bonobosGym"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

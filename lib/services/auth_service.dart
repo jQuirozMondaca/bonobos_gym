@@ -1,0 +1,207 @@
+import 'dart:io';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';
+import 'package:google_sign_in/google_sign_in.dart';
+
+import '../models/user_model.dart';
+import 'local_storage_service.dart';
+
+class AuthService {
+  final FirebaseAuth _auth = FirebaseAuth.instance;
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+  final FirebaseStorage _storage = FirebaseStorage.instance;
+  final GoogleSignIn _googleSignIn = GoogleSignIn();
+  final LocalStorageService _localStorage;
+
+  AuthService(this._localStorage);
+
+  Stream<User?> get authStateChanges => _auth.authStateChanges();
+
+  User? get currentFirebaseUser => _auth.currentUser;
+
+  Future<GymUserModel> signUpWithEmail({
+    required String email,
+    required String password,
+    required String displayName,
+  }) async {
+    final credential = await _auth.createUserWithEmailAndPassword(
+      email: email.trim(),
+      password: password,
+    );
+
+    final user = credential.user!;
+    await user.updateDisplayName(displayName.trim());
+
+    final profile = GymUserModel(
+      uid: user.uid,
+      email: email.trim(),
+      displayName: displayName.trim(),
+      role: UserRole.student,
+      authProvider: 'password',
+      createdAt: DateTime.now(),
+    );
+
+    await _saveUserProfileEverywhere(profile);
+    return profile;
+  }
+
+  Future<GymUserModel> signInWithEmail({
+    required String email,
+    required String password,
+  }) async {
+    final credential = await _auth.signInWithEmailAndPassword(
+      email: email.trim(),
+      password: password,
+    );
+
+    return _loadOrCreateProfile(
+      firebaseUser: credential.user!,
+      provider: 'password',
+    );
+  }
+
+  Future<GymUserModel> signInWithGoogle() async {
+    final GoogleSignInAccount? googleUser = await _googleSignIn.signIn();
+    if (googleUser == null) {
+      throw Exception('Inicio de sesión con Google cancelado.');
+    }
+
+    final GoogleSignInAuthentication googleAuth =
+        await googleUser.authentication;
+
+    final OAuthCredential credential = GoogleAuthProvider.credential(
+      accessToken: googleAuth.accessToken,
+      idToken: googleAuth.idToken,
+    );
+
+    final UserCredential userCredential = await _auth.signInWithCredential(
+      credential,
+    );
+
+    return _loadOrCreateProfile(
+      firebaseUser: userCredential.user!,
+      provider: 'google',
+    );
+  }
+
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final user = _auth.currentUser;
+    if (user == null || user.email == null || user.email!.isEmpty) {
+      throw FirebaseAuthException(
+        code: 'user-not-found',
+        message: 'No hay una sesión activa con correo válido.',
+      );
+    }
+
+    final hasPasswordProvider = user.providerData.any(
+      (info) => info.providerId == 'password',
+    );
+    if (!hasPasswordProvider) {
+      throw FirebaseAuthException(
+        code: 'provider-not-supported',
+        message: 'Tu cuenta inició con Google y no tiene clave de correo configurada.',
+      );
+    }
+
+    final credential = EmailAuthProvider.credential(
+      email: user.email!,
+      password: currentPassword,
+    );
+
+    await user.reauthenticateWithCredential(credential);
+    await user.updatePassword(newPassword);
+  }
+
+  Future<String> updateProfilePhoto(File imageFile) async {
+    final user = _auth.currentUser;
+    if (user == null) {
+      throw Exception('Usuario no autenticado.');
+    }
+
+    final ref = _storage.ref().child('profile_photos').child('${user.uid}.jpg');
+    final metadata = SettableMetadata(contentType: 'image/jpeg');
+
+    final uploadTask = ref.putFile(imageFile, metadata);
+    final snapshot = await uploadTask;
+    if (snapshot.state != TaskState.success) {
+      throw Exception('No se pudo completar la subida de la imagen.');
+    }
+
+    final downloadUrl = await ref.getDownloadURL();
+
+    await user.updatePhotoURL(downloadUrl);
+    await _firestore.collection('users').doc(user.uid).set({
+      'photoUrl': downloadUrl,
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+
+    final cachedUser = _localStorage.getCachedUser();
+    final updatedLocal =
+        (cachedUser ??
+                GymUserModel(
+                  uid: user.uid,
+                  email: user.email ?? '',
+                  displayName: user.displayName ?? 'Alumno Bonobos',
+                  role: UserRole.student,
+                  authProvider: 'google',
+                ))
+            .copyWith(photoUrl: downloadUrl);
+
+    await _localStorage.saveCurrentUser(updatedLocal);
+    return downloadUrl;
+  }
+
+  Future<void> signOut() async {
+    await _googleSignIn.signOut();
+    await _auth.signOut();
+    await _localStorage.saveCurrentUser(null);
+  }
+
+  Future<GymUserModel> _loadOrCreateProfile({
+    required User firebaseUser,
+    required String provider,
+  }) async {
+    final docRef = _firestore.collection('users').doc(firebaseUser.uid);
+    final snapshot = await docRef.get();
+
+    GymUserModel profile;
+    if (snapshot.exists && snapshot.data() != null) {
+      profile = GymUserModel.fromMap(
+        snapshot.data()!,
+        fallbackUid: firebaseUser.uid,
+      );
+      if ((profile.photoUrl == null || profile.photoUrl!.isEmpty) &&
+          firebaseUser.photoURL != null &&
+          firebaseUser.photoURL!.isNotEmpty) {
+        profile = profile.copyWith(photoUrl: firebaseUser.photoURL);
+      }
+    } else {
+      profile = GymUserModel(
+        uid: firebaseUser.uid,
+        email: firebaseUser.email ?? '',
+        displayName: firebaseUser.displayName ?? 'Alumno Bonobos',
+        photoUrl: firebaseUser.photoURL,
+        role: UserRole.student,
+        authProvider: provider,
+        createdAt: DateTime.now(),
+      );
+      await docRef.set(profile.toMap(), SetOptions(merge: true));
+    }
+
+    await _localStorage.saveCurrentUser(profile);
+    return profile;
+  }
+
+  Future<void> _saveUserProfileEverywhere(GymUserModel profile) async {
+    await _localStorage.saveCurrentUser(profile);
+    await _firestore
+        .collection('users')
+        .doc(profile.uid)
+        .set(profile.toMap(), SetOptions(merge: true));
+  }
+}

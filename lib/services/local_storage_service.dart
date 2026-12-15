@@ -1,0 +1,132 @@
+import 'dart:convert';
+
+import 'package:hive_flutter/hive_flutter.dart';
+
+import '../models/booking_model.dart';
+import '../models/user_model.dart';
+import '../models/workout_models.dart';
+
+/// Servicio de persistencia local en el equipo móvil usando Hive.
+/// Permite guardar avances de entrenamiento, rutinas asignadas, reservas
+/// y perfil de usuario sin depender de conexión inmediata a internet.
+class LocalStorageService {
+  static const String _userBoxName = 'bonobos_user_box';
+  static const String _exercisesBoxName = 'bonobos_exercises_box';
+  static const String _logsBoxName = 'bonobos_workout_logs_box';
+  static const String _bookingsBoxName = 'bonobos_bookings_box';
+
+  static const String _currentUserKey = 'current_user';
+
+  /// Inicializa Hive y abre las cajas locales necesarias.
+  Future<void> init() async {
+    await Hive.initFlutter();
+    await Future.wait([
+      Hive.openBox<String>(_userBoxName),
+      Hive.openBox<String>(_exercisesBoxName),
+      Hive.openBox<String>(_logsBoxName),
+      Hive.openBox<String>(_bookingsBoxName),
+    ]);
+  }
+
+  // ---------------------------------------------------------------------------
+  // USUARIO EN CACHÉ LOCAL
+  // ---------------------------------------------------------------------------
+
+  Future<void> saveCurrentUser(GymUserModel? user) async {
+    final box = Hive.box<String>(_userBoxName);
+    if (user == null) {
+      await box.delete(_currentUserKey);
+      return;
+    }
+    await box.put(_currentUserKey, jsonEncode(user.toMap()));
+  }
+
+  GymUserModel? getCachedUser() {
+    final box = Hive.box<String>(_userBoxName);
+    final raw = box.get(_currentUserKey);
+    if (raw == null || raw.isEmpty) return null;
+    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    return GymUserModel.fromMap(decoded);
+  }
+
+  // ---------------------------------------------------------------------------
+  // EJERCICIOS ASIGNADOS POR ADMIN / COACH
+  // ---------------------------------------------------------------------------
+
+  Future<void> saveAssignedExercises(
+    List<AssignedExerciseModel> exercises,
+  ) async {
+    final box = Hive.box<String>(_exercisesBoxName);
+    await box.clear();
+    for (final exercise in exercises) {
+      await box.put(exercise.id, jsonEncode(exercise.toMap()));
+    }
+  }
+
+  List<AssignedExerciseModel> getAssignedExercises({String? studentUid}) {
+    final box = Hive.box<String>(_exercisesBoxName);
+    final list = box.values.map((raw) {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      return AssignedExerciseModel.fromMap(map);
+    }).toList();
+
+    if (studentUid == null) return list;
+    return list.where((e) => e.studentUid == studentUid).toList();
+  }
+
+  // ---------------------------------------------------------------------------
+  // REGISTROS DE AVANCE DE ENTRENAMIENTO (PESOS Y REPETICIONES)
+  // ---------------------------------------------------------------------------
+
+  /// Guarda o actualiza un registro de avance localmente en el equipo.
+  Future<void> saveWorkoutLog(WorkoutProgressLogModel log) async {
+    final box = Hive.box<String>(_logsBoxName);
+    await box.put(log.id, jsonEncode(log.toMap()));
+  }
+
+  List<WorkoutProgressLogModel> getWorkoutLogs({String? studentUid}) {
+    final box = Hive.box<String>(_logsBoxName);
+    final logs = box.values.map((raw) {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      return WorkoutProgressLogModel.fromMap(map);
+    }).toList();
+
+    final filtered = studentUid == null
+        ? logs
+        : logs.where((l) => l.studentUid == studentUid).toList();
+
+    filtered.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return filtered;
+  }
+
+  /// Devuelve únicamente los registros que aún no se han subido a Firebase.
+  List<WorkoutProgressLogModel> getUnsyncedWorkoutLogs() {
+    return getWorkoutLogs().where((log) => !log.isSynced).toList();
+  }
+
+  // ---------------------------------------------------------------------------
+  // RESERVAS DE HORARIOS
+  // ---------------------------------------------------------------------------
+
+  Future<void> saveBooking(GymBookingModel booking) async {
+    final box = Hive.box<String>(_bookingsBoxName);
+    await box.put(booking.id, jsonEncode(booking.toMap()));
+  }
+
+  Future<void> deleteBooking(String bookingId) async {
+    final box = Hive.box<String>(_bookingsBoxName);
+    await box.delete(bookingId);
+  }
+
+  List<GymBookingModel> getBookings() {
+    final box = Hive.box<String>(_bookingsBoxName);
+    return box.values.map((raw) {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      return GymBookingModel.fromMap(map);
+    }).toList();
+  }
+
+  List<GymBookingModel> getUnsyncedBookings() {
+    return getBookings().where((b) => !b.isSynced).toList();
+  }
+}

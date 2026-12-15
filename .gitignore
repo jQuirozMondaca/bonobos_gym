@@ -46,3 +46,24 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Android build output and local signing configuration
+/android/.gradle/
+/android/build/
+/android/app/build/
+**/key.properties
+**/*.jks
+**/*.keystore
+*.apk
+*.aab
+
+# Local environment and service-account credentials
+.env
+.env.*
+!.env.example
+**/serviceAccount*.json
+**/*-firebase-adminsdk-*.json
+
+# Firebase emulator state and local report
+.firebase/
+/INFORME_CAMBIOS.md

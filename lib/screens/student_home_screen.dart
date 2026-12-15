@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../core/constants/gym_schedule.dart';
@@ -59,10 +59,11 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
   final AlarmSoundPlayer _alarmPlayer = AlarmSoundPlayer();
 
   // --- Estado de Horarios y Reservas ---
+  String? _bookingError;
   late List<DateTime> _weekDays;
   int _selectedDayIndex = 0;
-  // Mapa slotId -> lista de reservas del bloque (simula/combina ocupantes del aforo)
-  final Map<String, List<GymBookingModel>> _slotBookings = {};
+  // Conteos agregados por bloque; los datos personales se limitan a mis reservas.
+  final Map<String, int> _slotBookingCounts = {};
   final Set<String> _myBookedSlotIds = {};
 
   @override
@@ -91,18 +92,33 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     if (mounted) setState(() => _loadingExercises = true);
 
     List<AssignedExerciseModel> loaded = [];
+    String? loadError;
+    try {
+      await widget.gymDataService.syncPendingBookings();
+    } catch (error) {
+      loadError = error.toString();
+    }
+
     try {
       await widget.gymDataService.syncPendingWorkoutLogs();
       loaded = await widget.gymDataService.getExercisesForStudent(
         widget.user.uid,
       );
-    } catch (_) {
-      // Si Firestore falla o no hay conexión, usamos la rutina base local
+    } catch (error) {
+      loadError ??= error.toString();
     }
 
     final exercisesToUse = loaded.isNotEmpty
         ? loaded
         : _defaultStarterExercises(widget.user.uid);
+    List<WorkoutProgressLogModel> savedLogs = [];
+    try {
+      savedLogs = await widget.gymDataService.getStudentProgressLogs(
+        widget.user.uid,
+      );
+    } catch (error) {
+      loadError ??= error.toString();
+    }
 
     for (final ex in exercisesToUse) {
       _sessionSetsByExercise[ex.id] = List.generate(
@@ -120,7 +136,48 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     setState(() {
       _exercises = exercisesToUse;
       _loadingExercises = false;
+      for (final log in savedLogs) {
+        _savedLogsByExercise.putIfAbsent(log.exerciseId, () => log);
+      }
     });
+    await _loadBookings();
+    if (loadError != null && mounted) {
+      setState(() => _bookingError = loadError);
+    }
+  }
+
+  Future<void> _loadBookings() async {
+    final slotIds = _weekDays
+        .expand((day) => GymSchedule.getSlotsForDate(day))
+        .map((slot) => slot.id)
+        .toList();
+
+    try {
+      final bookings = await widget.gymDataService.getBookingsForStudent(
+        widget.user.uid,
+      );
+      final counts = await widget.gymDataService.getBookingCountsForSlots(
+        slotIds,
+      );
+      final mySlotIds = <String>{};
+      for (final booking in bookings) {
+        mySlotIds.add(booking.slotId);
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _slotBookingCounts
+          ..clear()
+          ..addAll(counts);
+        _myBookedSlotIds
+          ..clear()
+          ..addAll(mySlotIds);
+        _bookingError = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _bookingError = error.toString());
+    }
   }
 
   List<AssignedExerciseModel> _defaultStarterExercises(String uid) {
@@ -335,7 +392,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
 
   Future<void> _toggleSlotBooking(DateTime day, GymTimeSlot slot) async {
     final alreadyBooked = _myBookedSlotIds.contains(slot.id);
-    final currentList = _slotBookings[slot.id] ?? [];
+    final bookedCount = _slotBookingCounts[slot.id] ?? 0;
 
     if (alreadyBooked) {
       // Validar regla de cancelación mínima de 3 horas antes del bloque
@@ -355,21 +412,44 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
         return;
       }
 
-      await widget.gymDataService.cancelBooking(
-        '${widget.user.uid}_${slot.id}',
-      );
-      setState(() {
-        _myBookedSlotIds.remove(slot.id);
-        _slotBookings[slot.id] = currentList
-            .where((b) => b.studentUid != widget.user.uid)
-            .toList();
-      });
+      try {
+        final synced = await widget.gymDataService.cancelBooking(
+          '${widget.user.uid}_${slot.id}',
+          slotId: slot.id,
+        );
+        if (!mounted) return;
+        setState(() {
+          _myBookedSlotIds.remove(slot.id);
+          _slotBookingCounts[slot.id] = (bookedCount - 1).clamp(
+            0,
+            slot.maxCapacity,
+          );
+        });
+        if (!synced) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Cancelación guardada en el equipo y pendiente de sincronización.',
+              ),
+            ),
+          );
+        }
+        await _loadBookings();
+      } catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.dangerRed,
+            content: Text('No se pudo cancelar la reserva: $error'),
+          ),
+        );
+      }
       return;
     }
 
     // Validar aforo máximo de 15 personas
     if (!GymSchedule.hasAvailableSpot(
-      currentReservedCount: currentList.length,
+      currentReservedCount: bookedCount,
       maxCapacity: slot.maxCapacity,
     )) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -395,12 +475,41 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
       isSynced: false,
     );
 
-    final savedBooking = await widget.gymDataService.createBooking(booking);
-
-    setState(() {
-      _myBookedSlotIds.add(slot.id);
-      _slotBookings[slot.id] = [...currentList, savedBooking];
-    });
+    try {
+      final savedBooking = await widget.gymDataService.createBooking(booking);
+      if (!mounted) return;
+      setState(() {
+        _myBookedSlotIds.add(slot.id);
+        _slotBookingCounts[slot.id] = bookedCount + 1;
+      });
+      if (!savedBooking.isSynced) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Reserva guardada en el equipo y pendiente de sincronización.',
+            ),
+          ),
+        );
+      }
+      await _loadBookings();
+    } on BookingCapacityExceededException {
+      await _loadBookings();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text('Bloque completo: se alcanzó el aforo máximo.'),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text('No se pudo reservar el bloque: $error'),
+        ),
+      );
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -496,7 +605,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     return ListView.separated(
       padding: const EdgeInsets.all(16),
       itemCount: _exercises.length + 1,
-      separatorBuilder: (_, __) => const SizedBox(height: 14),
+      separatorBuilder: (_, _) => const SizedBox(height: 14),
       itemBuilder: (context, index) {
         if (index == 0) {
           return Column(
@@ -838,6 +947,14 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
             ],
           ),
         ),
+        if (_bookingError != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(
+              'No se pudieron sincronizar todos los datos: $_bookingError',
+              style: const TextStyle(color: AppTheme.warningAmber),
+            ),
+          ),
 
         // Selector horizontal de días con formato "Lun 26"
         SizedBox(
@@ -846,7 +963,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             scrollDirection: Axis.horizontal,
             itemCount: _weekDays.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
             itemBuilder: (context, idx) {
               final day = _weekDays[idx];
               final isSelected = idx == _selectedDayIndex;
@@ -888,10 +1005,10 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
           child: ListView.separated(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
             itemCount: slots.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 10),
+            separatorBuilder: (_, _) => const SizedBox(height: 10),
             itemBuilder: (context, idx) {
               final slot = slots[idx];
-              final bookedCount = (_slotBookings[slot.id] ?? []).length;
+              final bookedCount = _slotBookingCounts[slot.id] ?? 0;
               final isMine = _myBookedSlotIds.contains(slot.id);
               final isFull = !GymSchedule.hasAvailableSpot(
                 currentReservedCount: bookedCount,

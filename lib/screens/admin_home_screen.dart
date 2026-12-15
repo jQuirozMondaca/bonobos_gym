@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/theme/app_theme.dart';
 import '../models/user_model.dart';
@@ -34,6 +34,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   bool _loadingStudents = true;
   bool _loadingProgress = false;
   bool _savingExercise = false;
+  String? _loadError;
 
   List<GymUserModel> _students = [];
   GymUserModel? _selectedStudent;
@@ -68,8 +69,12 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
 
   /// Carga la lista de alumnos desde Firestore y selecciona el primero disponible.
   Future<void> _loadStudents() async {
-    setState(() => _loadingStudents = true);
+    setState(() {
+      _loadingStudents = true;
+      _loadError = null;
+    });
     try {
+      await widget.gymDataService.initializeLegacyBookingCounts();
       final students = await widget.gymDataService.getAllStudents();
       if (!mounted) return;
       setState(() {
@@ -80,9 +85,12 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       if (_selectedStudent != null) {
         await _loadStudentProgress(_selectedStudent!.uid);
       }
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
-      setState(() => _loadingStudents = false);
+      setState(() {
+        _loadingStudents = false;
+        _loadError = error.toString();
+      });
     }
   }
 
@@ -228,7 +236,19 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                           style: Theme.of(context).textTheme.headlineMedium,
                         ),
                         const SizedBox(height: 8),
-                        if (_students.isEmpty)
+                        if (_loadError != null)
+                          Card(
+                            child: Padding(
+                              padding: const EdgeInsets.all(14),
+                              child: Text(
+                                'No se pudo cargar la administración: $_loadError',
+                                style: const TextStyle(
+                                  color: AppTheme.dangerRed,
+                                ),
+                              ),
+                            ),
+                          )
+                        else if (_students.isEmpty)
                           const Card(
                             child: Padding(
                               padding: EdgeInsets.all(14),
@@ -240,7 +260,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                           )
                         else
                           DropdownButtonFormField<GymUserModel>(
-                            value: _selectedStudent,
+                            initialValue: _selectedStudent,
                             dropdownColor: AppTheme.surfaceDark,
                             items: _students.map((student) {
                               return DropdownMenuItem<GymUserModel>(

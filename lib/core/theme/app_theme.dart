@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Clase que centraliza la identidad visual y paleta de colores de Bonobos Gym.
 /// Se utiliza un diseño oscuro (dark mode) con acento verde limón ácido y alto contraste.

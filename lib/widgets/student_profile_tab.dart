@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../core/theme/app_theme.dart';
@@ -252,7 +252,7 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
                           currentPassword: oldPassCtrl.text.trim(),
                           newPassword: newPassCtrl.text.trim(),
                         );
-                        if (!mounted) return;
+                        if (!dialogCtx.mounted || !mounted) return;
                         Navigator.pop(dialogCtx);
                         messenger.showSnackBar(
                           const SnackBar(

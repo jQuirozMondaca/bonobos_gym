@@ -1,1 +1,31 @@
-{"flutter":{"platforms":{"android":{"default":{"projectId":"bonobos-gym","appId":"1:1011814999178:android:36c701aaacbcb446a7b973","fileOutput":"android/app/google-services.json"}},"dart":{"lib/firebase_options.dart":{"projectId":"bonobos-gym","configurations":{"android":"1:1011814999178:android:36c701aaacbcb446a7b973","ios":"1:1011814999178:ios:2843156bb989815aa7b973","macos":"1:1011814999178:ios:2843156bb989815aa7b973","web":"1:1011814999178:web:f607c180a762a570a7b973","windows":"1:1011814999178:web:e99ca4dbd01d5bbca7b973"}}}}}}
+{
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "storage": {
+    "rules": "storage.rules"
+  },
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "bonobos-gym",
+          "appId": "1:1011814999178:android:36c701aaacbcb446a7b973",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "bonobos-gym",
+          "configurations": {
+            "android": "1:1011814999178:android:36c701aaacbcb446a7b973",
+            "ios": "1:1011814999178:ios:2843156bb989815aa7b973",
+            "macos": "1:1011814999178:ios:2843156bb989815aa7b973",
+            "web": "1:1011814999178:web:f607c180a762a570a7b973",
+            "windows": "1:1011814999178:web:e99ca4dbd01d5bbca7b973"
+          }
+        }
+      }
+    }
+  }
+}

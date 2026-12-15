@@ -1,17 +1,59 @@
-# bonobos_gym
+# Bonobos Gym
 
-A new Flutter project.
+Aplicación Flutter para alumnos y administradores de Bonobos Gym. Incluye
+autenticación con Firebase, rutinas y registro de progreso, reservas de bloques,
+cronómetro de descanso y perfil de usuario.
 
-## Getting Started
+## Requisitos
 
-This project is a starting point for a Flutter application.
+- Flutter y Dart compatibles con las versiones declaradas en `pubspec.yaml`.
+- Un proyecto Firebase con Authentication, Cloud Firestore y Cloud Storage.
+- Reglas de Firestore que validen identidad, propiedad de datos y permisos de
+  administrador.
 
-A few resources to get you started if this is your first Flutter project:
+## Desarrollo
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+```powershell
+flutter pub get
+flutter analyze
+flutter test
+flutter run
+```
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+La inicialización de Firebase usa `lib/firebase_options.dart`. Revisa que sus
+opciones y los identificadores de aplicación correspondan al proyecto y a cada
+plataforma que vayas a publicar. Las reglas están versionadas en
+`firestore.rules` y `storage.rules`, y referenciadas desde `firebase.json`.
+
+Para desplegarlas explícitamente al proyecto configurado:
+
+```powershell
+firebase deploy --only firestore:rules,storage --project bonobos-gym
+```
+
+El despliegue reemplaza las reglas remotas actuales. El propietario del proyecto
+debe revisar el diff y confirmar el proyecto antes de ejecutar ese comando.
+Para habilitar el panel, registra la cuenta que será administradora y cambia
+manualmente `users/{uid}.role` a `admin` desde Firebase Console. Las reglas no
+permiten que un usuario se asigne ese rol desde la aplicación.
+
+Las reservas usan la colección `bookings` y la colección auxiliar
+`booking_slot_counts`. Al abrir el panel de administración se migran una sola
+vez los conteos de las reservas antiguas, sin borrar esos documentos. Después,
+las reservas y los conteos se actualizan en una transacción de Firestore. La
+migración requiere reglas de administrador; los alumnos solo pueden leer los
+conteos agregados y sus propias reservas.
+
+## Firma Android de producción
+
+Las compilaciones `debug` no necesitan credenciales de firma. Una compilación
+`release` requiere las variables de entorno siguientes; no guardes sus valores
+en el repositorio:
+
+```powershell
+$env:BONOBOS_RELEASE_STORE_FILE = "C:\ruta\privada\bonobos-release.jks"
+$env:BONOBOS_RELEASE_STORE_PASSWORD = "<contraseña del keystore>"
+$env:BONOBOS_RELEASE_KEY_ALIAS = "<alias>"
+$env:BONOBOS_RELEASE_KEY_PASSWORD = "<contraseña de la clave>"
+flutter build appbundle --release
+```

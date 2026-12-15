@@ -14,6 +14,8 @@ class LocalStorageService {
   static const String _exercisesBoxName = 'bonobos_exercises_box';
   static const String _logsBoxName = 'bonobos_workout_logs_box';
   static const String _bookingsBoxName = 'bonobos_bookings_box';
+  static const String _bookingCancellationsBoxName =
+      'bonobos_booking_cancellations_box';
 
   static const String _currentUserKey = 'current_user';
 
@@ -25,6 +27,7 @@ class LocalStorageService {
       Hive.openBox<String>(_exercisesBoxName),
       Hive.openBox<String>(_logsBoxName),
       Hive.openBox<String>(_bookingsBoxName),
+      Hive.openBox<String>(_bookingCancellationsBoxName),
     ]);
   }
 
@@ -56,8 +59,15 @@ class LocalStorageService {
   Future<void> saveAssignedExercises(
     List<AssignedExerciseModel> exercises,
   ) async {
+    if (exercises.isEmpty) return;
+
     final box = Hive.box<String>(_exercisesBoxName);
-    await box.clear();
+    final studentUid = exercises.first.studentUid;
+    final previousForStudent = getAssignedExercises(studentUid: studentUid);
+    for (final exercise in previousForStudent) {
+      await box.delete(exercise.id);
+    }
+
     for (final exercise in exercises) {
       await box.put(exercise.id, jsonEncode(exercise.toMap()));
     }
@@ -128,5 +138,23 @@ class LocalStorageService {
 
   List<GymBookingModel> getUnsyncedBookings() {
     return getBookings().where((b) => !b.isSynced).toList();
+  }
+
+  Future<void> addPendingBookingCancellation(
+    String bookingId, {
+    required String slotId,
+  }) async {
+    final box = Hive.box<String>(_bookingCancellationsBoxName);
+    await box.put(bookingId, slotId);
+  }
+
+  Map<String, String> getPendingBookingCancellations() {
+    final box = Hive.box<String>(_bookingCancellationsBoxName);
+    return Map<String, String>.from(box.toMap());
+  }
+
+  Future<void> removePendingBookingCancellation(String bookingId) async {
+    final box = Hive.box<String>(_bookingCancellationsBoxName);
+    await box.delete(bookingId);
   }
 }

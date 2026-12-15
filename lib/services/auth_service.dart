@@ -9,13 +9,25 @@ import '../models/user_model.dart';
 import 'local_storage_service.dart';
 
 class AuthService {
-  final FirebaseAuth _auth = FirebaseAuth.instance;
-  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
-  final FirebaseStorage _storage = FirebaseStorage.instance;
+  final FirebaseAuth? _authOverride;
+  final FirebaseFirestore? _firestoreOverride;
+  final FirebaseStorage? _storageOverride;
   final GoogleSignIn _googleSignIn = GoogleSignIn();
   final LocalStorageService _localStorage;
 
-  AuthService(this._localStorage);
+  AuthService(
+    this._localStorage, {
+    FirebaseAuth? auth,
+    FirebaseFirestore? firestore,
+    FirebaseStorage? storage,
+  }) : _authOverride = auth,
+       _firestoreOverride = firestore,
+       _storageOverride = storage;
+
+  FirebaseAuth get _auth => _authOverride ?? FirebaseAuth.instance;
+  FirebaseFirestore get _firestore =>
+      _firestoreOverride ?? FirebaseFirestore.instance;
+  FirebaseStorage get _storage => _storageOverride ?? FirebaseStorage.instance;
 
   Stream<User?> get authStateChanges => _auth.authStateChanges();
 

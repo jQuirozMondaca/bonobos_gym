@@ -7,6 +7,28 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val releaseStoreFile = System.getenv("BONOBOS_RELEASE_STORE_FILE")
+val releaseStorePassword = System.getenv("BONOBOS_RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = System.getenv("BONOBOS_RELEASE_KEY_ALIAS")
+val releaseKeyPassword = System.getenv("BONOBOS_RELEASE_KEY_PASSWORD")
+val releaseSigningConfigured = listOf(
+    releaseStoreFile,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+).all { !it.isNullOrBlank() }
+
+val releaseRequested = gradle.startParameter.taskNames.any {
+    it.contains("release", ignoreCase = true)
+}
+if (releaseRequested && !releaseSigningConfigured) {
+    throw GradleException(
+        "Release signing is not configured. Set BONOBOS_RELEASE_STORE_FILE, " +
+            "BONOBOS_RELEASE_STORE_PASSWORD, BONOBOS_RELEASE_KEY_ALIAS, and " +
+            "BONOBOS_RELEASE_KEY_PASSWORD.",
+    )
+}
+
 android {
     namespace = "cl.bonobosgym.bonobos_gym"
     compileSdk = flutter.compileSdkVersion
@@ -32,11 +54,22 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (releaseSigningConfigured) {
+            create("release") {
+                storeFile = file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            if (releaseSigningConfigured) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 }

@@ -1,0 +1,254 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid))
+          .data.role == 'admin';
+    }
+
+    function bookingPath(bookingId) {
+      return /databases/$(database)/documents/bookings/$(bookingId);
+    }
+
+    function bookingCountPath(slotId) {
+      return /databases/$(database)/documents/booking_slot_counts/$(slotId);
+    }
+
+    function bookingCountsMigrationPath() {
+      return /databases/$(database)/documents/app_metadata/booking_counts_v1;
+    }
+
+    function bookingIdForCurrentUser(slotId) {
+      return request.auth.uid + '_' + slotId;
+    }
+
+    function hasMatchingBookingAfter(slotId, bookingId) {
+      let path = bookingPath(bookingId);
+      return !exists(path)
+        && existsAfter(path)
+        && getAfter(path).data.studentUid == request.auth.uid
+        && getAfter(path).data.slotId == slotId;
+    }
+
+    function hasCurrentUsersBookingDeletionAfter(slotId) {
+      let path = bookingPath(bookingIdForCurrentUser(slotId));
+      return exists(path)
+        && !existsAfter(path)
+        && get(path).data.studentUid == request.auth.uid
+        && get(path).data.slotId == slotId;
+    }
+
+    function counterIncreasesWithBooking(slotId, bookingId) {
+      let path = bookingCountPath(slotId);
+      let oldCount = exists(path) ? get(path).data.reservedCount : 0;
+      return existsAfter(path)
+        && getAfter(path).data.reservedCount == oldCount + 1
+        && getAfter(path).data.reservedCount <= 15
+        && hasMatchingBookingAfter(slotId, bookingId);
+    }
+
+    function counterDecreasesWithBooking(slotId, bookingId) {
+      let countPath = bookingCountPath(slotId);
+      let bookingDocPath = bookingPath(bookingId);
+      return exists(countPath)
+        && exists(bookingDocPath)
+        && existsAfter(countPath)
+        && getAfter(countPath).data.reservedCount
+          == get(countPath).data.reservedCount - 1
+        && get(bookingDocPath).data.studentUid == request.auth.uid
+        && get(bookingDocPath).data.slotId == slotId
+        && !existsAfter(bookingDocPath);
+    }
+
+    function validBookingCreate(bookingId) {
+      return request.resource.data.keys().hasAll([
+          'id',
+          'studentUid',
+          'studentName',
+          'slotId',
+          'slotRangeText',
+          'bookingDate',
+          'slotStartDateTime',
+          'createdAt',
+          'isSynced'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id',
+          'studentUid',
+          'studentName',
+          'slotId',
+          'slotRangeText',
+          'bookingDate',
+          'slotStartDateTime',
+          'createdAt',
+          'isSynced'
+        ])
+        && request.resource.data.id == bookingId
+        && request.resource.data.studentUid == request.auth.uid
+        && request.resource.data.slotId is string
+        && request.resource.data.studentName is string
+        && request.resource.data.slotRangeText is string
+        && request.resource.data.bookingDate is string
+        && request.resource.data.slotStartDateTime is string
+        && request.resource.data.createdAt is string
+        && request.resource.data.isSynced == true
+        && counterIncreasesWithBooking(
+          request.resource.data.slotId,
+          bookingId
+        );
+    }
+
+    match /users/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'role',
+          'authProvider',
+          'createdAt',
+          'photoUrl'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'photoUrl',
+          'role',
+          'authProvider',
+          'createdAt'
+        ])
+        && request.resource.data.uid == uid
+        && request.resource.data.role == 'student';
+
+      allow update: if request.resource.data.uid == uid
+        && (
+          isAdmin()
+          || (
+            isOwner(uid)
+            && request.resource.data.role == resource.data.role
+            && request.resource.data.diff(resource.data)
+              .affectedKeys()
+              .hasOnly(['displayName', 'photoUrl', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    match /assigned_exercises/{exerciseId} {
+      allow get, list: if isAdmin()
+        || (signedIn() && resource.data.studentUid == request.auth.uid);
+      allow create, update: if isAdmin()
+        && request.resource.data.id == exerciseId
+        && request.resource.data.studentUid is string;
+      allow delete: if isAdmin();
+    }
+
+    match /workout_logs/{logId} {
+      allow get, list: if isAdmin()
+        || (signedIn() && resource.data.studentUid == request.auth.uid);
+      allow create: if isAdmin()
+        || (
+          signedIn()
+          && request.resource.data.id == logId
+          && request.resource.data.studentUid == request.auth.uid
+        );
+      allow update: if isAdmin()
+        || (
+          signedIn()
+          && resource.data.studentUid == request.auth.uid
+          && request.resource.data.studentUid == resource.data.studentUid
+          && request.resource.data.id == logId
+        );
+      allow delete: if isAdmin()
+        || (signedIn() && resource.data.studentUid == request.auth.uid);
+    }
+
+    match /bookings/{bookingId} {
+      allow get: if isAdmin()
+        || (
+          signedIn()
+          && (
+            bookingId.matches('^' + request.auth.uid + '_.*$')
+            || resource.data.studentUid == request.auth.uid
+          )
+        );
+      allow list: if isAdmin()
+        || (signedIn() && resource.data.studentUid == request.auth.uid);
+      allow create: if signedIn() && validBookingCreate(bookingId);
+      allow delete: if signedIn()
+        && resource.data.studentUid == request.auth.uid
+        && counterDecreasesWithBooking(resource.data.slotId, bookingId);
+      allow update: if false;
+    }
+
+    match /booking_slot_counts/{slotId} {
+      allow get, list: if signedIn();
+
+      allow create: if (
+          isAdmin() && !exists(bookingCountsMigrationPath())
+        )
+        || (
+          signedIn()
+          && request.resource.data.keys().hasOnly(['reservedCount'])
+          && request.resource.data.reservedCount is int
+          && request.resource.data.reservedCount == 1
+          && request.resource.data.reservedCount <= 15
+          && hasMatchingBookingAfter(
+            slotId,
+            bookingIdForCurrentUser(slotId)
+          )
+        );
+
+      allow update: if (
+          isAdmin() && !exists(bookingCountsMigrationPath())
+        )
+        || (
+          signedIn()
+          && request.resource.data.keys().hasOnly(['reservedCount'])
+          && request.resource.data.reservedCount is int
+          && request.resource.data.reservedCount
+            == resource.data.reservedCount + 1
+          && request.resource.data.reservedCount <= 15
+          && hasMatchingBookingAfter(
+            slotId,
+            bookingIdForCurrentUser(slotId)
+          )
+        )
+        || (
+          signedIn()
+          && request.resource.data.keys().hasOnly(['reservedCount'])
+          && request.resource.data.reservedCount is int
+          && resource.data.reservedCount > 0
+          && request.resource.data.reservedCount
+            == resource.data.reservedCount - 1
+          && hasCurrentUsersBookingDeletionAfter(slotId)
+        );
+
+      allow delete: if false;
+    }
+
+    match /app_metadata/booking_counts_v1 {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['completedAt']);
+      allow delete: if false;
+    }
+  }
+}

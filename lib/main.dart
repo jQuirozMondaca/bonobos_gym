@@ -1,8 +1,9 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'core/theme/app_theme.dart';
+import 'firebase_options.dart';
 import 'models/user_model.dart';
 import 'screens/admin_home_screen.dart';
 import 'screens/login_screen.dart';
@@ -20,14 +21,16 @@ Future<void> main() async {
   final localStorage = LocalStorageService();
   await localStorage.init();
 
-  // 2. Inicializa Firebase Core.
-  // Nota: Asegúrate de tener configurado GoogleService-Info.plist (iOS) y
-  // google-services.json (Android) o FirebaseOptions generados con FlutterFire CLI.
+  // 2. Inicializa Firebase con las opciones generadas para cada plataforma.
   bool firebaseReady = true;
   try {
-    await Firebase.initializeApp();
-  } catch (_) {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+  } catch (error, stackTrace) {
     firebaseReady = false;
+    debugPrint('No se pudo inicializar Firebase: $error');
+    debugPrintStack(stackTrace: stackTrace);
   }
 
   final authService = AuthService(localStorage);
@@ -96,7 +99,7 @@ class _BonobosGymAppState extends State<BonobosGymApp> {
           child: Padding(
             padding: EdgeInsets.all(24),
             child: Text(
-              'Configura Firebase en el proyecto (google-services.json / GoogleService-Info.plist) para activar la autenticación y sincronización.',
+              'No se pudo iniciar Firebase. Revisa las opciones de lib/firebase_options.dart y la configuración de esta plataforma.',
               textAlign: TextAlign.center,
             ),
           ),
@@ -109,19 +112,35 @@ class _BonobosGymAppState extends State<BonobosGymApp> {
       builder: (context, snapshot) {
         final firebaseUser = snapshot.data;
 
-        // Si no hay sesión activa en Firebase Auth y no hay usuario local, mostramos Login
-        if (firebaseUser == null && _activeUser == null) {
+        if (snapshot.hasError) {
+          return const Scaffold(
+            body: Center(
+              child: Text('No se pudo comprobar la sesión de Firebase.'),
+            ),
+          );
+        }
+
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+
+        // El perfil local solo complementa una sesión Firebase del mismo usuario.
+        if (firebaseUser == null) {
           return LoginScreen(
             authService: widget.authService,
             onAuthenticated: _handleAuthenticated,
           );
         }
 
-        // Determinamos el perfil activo combinando caché local y datos básicos de FirebaseAuth
+        final cachedProfile = _activeUser?.uid == firebaseUser.uid
+            ? _activeUser
+            : null;
         final currentProfile =
-            _activeUser ??
+            cachedProfile ??
             GymUserModel(
-              uid: firebaseUser!.uid,
+              uid: firebaseUser.uid,
               email: firebaseUser.email ?? '',
               displayName: firebaseUser.displayName ?? 'Alumno Bonobos',
               role: UserRole.student,

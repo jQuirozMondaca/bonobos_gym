@@ -1,3 +1,4 @@
+import 'package:bonobos_gym/core/validation/password_policy.dart';
 import 'package:bonobos_gym/models/user_model.dart';
 import 'package:bonobos_gym/screens/login_screen.dart';
 import 'package:bonobos_gym/services/auth_service.dart';
@@ -6,17 +7,42 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  test('shared password policy enforces registration requirements', () {
+    expect(PasswordPolicy.validate('Password1!'), isNull);
+    expect(PasswordPolicy.validate('short'), 'Mínimo 8 caracteres');
+    expect(
+      PasswordPolicy.validate('password1'),
+      'Usa letras, números, una mayúscula y un carácter especial',
+    );
+  });
+
+  test('password changes reject passwords that violate the shared policy', () {
+    final authService = AuthService(LocalStorageService());
+
+    expect(
+      authService.changePassword(
+        currentPassword: 'current-password',
+        newPassword: 'weak',
+      ),
+      throwsArgumentError,
+    );
+  });
+
   test('user profile serialization preserves the phone number', () {
+    final today = DateTime.now();
     final user = GymUserModel(
       uid: 'student-1',
       email: 'camila@example.com',
       displayName: 'Camila Alumna',
       phoneNumber: '+56912345678',
+      birthDate: DateTime(today.year - 20, today.month, today.day),
     );
 
     final restored = GymUserModel.fromMap(user.toMap());
 
     expect(restored.phoneNumber, '+56912345678');
+    expect(restored.birthDate, user.birthDate);
+    expect(restored.age, 20);
   });
 
   testWidgets('registration requires phone and a confirmed strong password', (

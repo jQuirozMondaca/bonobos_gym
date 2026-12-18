@@ -6,6 +6,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
+import '../core/validation/password_policy.dart';
 import '../models/user_model.dart';
 import 'local_storage_service.dart';
 
@@ -56,6 +57,9 @@ class AuthService {
     required String password,
     required String displayName,
   }) async {
+    final passwordError = PasswordPolicy.validate(password);
+    if (passwordError != null) throw ArgumentError(passwordError);
+
     final signUpCompletion = Completer<void>();
     _signUpCompletion = signUpCompletion;
     try {
@@ -130,6 +134,9 @@ class AuthService {
     required String currentPassword,
     required String newPassword,
   }) async {
+    final passwordError = PasswordPolicy.validate(newPassword);
+    if (passwordError != null) throw ArgumentError(passwordError);
+
     final user = _auth.currentUser;
     if (user == null || user.email == null || user.email!.isEmpty) {
       throw FirebaseAuthException(
@@ -155,6 +162,138 @@ class AuthService {
 
     await user.reauthenticateWithCredential(credential);
     await user.updatePassword(newPassword);
+  }
+
+  Future<GymUserModel> updateStudentProfile({
+    required String email,
+    required String phoneNumber,
+    required DateTime? birthDate,
+    String? currentPassword,
+    String? newPassword,
+  }) async {
+    final user = _auth.currentUser;
+    if (user == null || user.email == null || user.email!.isEmpty) {
+      throw FirebaseAuthException(
+        code: 'user-not-found',
+        message: 'No hay una sesión activa con correo válido.',
+      );
+    }
+
+    final normalizedEmail = email.trim();
+    if (normalizedEmail.isEmpty || !normalizedEmail.contains('@')) {
+      throw ArgumentError('Ingresa un correo válido.');
+    }
+
+    final emailChanged = normalizedEmail != user.email;
+    final passwordChanged = newPassword != null && newPassword.isNotEmpty;
+    if (passwordChanged) {
+      final hasPasswordProvider = user.providerData.any(
+        (info) => info.providerId == 'password',
+      );
+      if (!hasPasswordProvider) {
+        throw FirebaseAuthException(
+          code: 'provider-not-supported',
+          message: 'La contraseña de esta cuenta se administra con Google.',
+        );
+      }
+      final passwordError = PasswordPolicy.validate(newPassword);
+      if (passwordError != null) throw ArgumentError(passwordError);
+    }
+
+    if (emailChanged || passwordChanged) {
+      await _reauthenticateForProfileUpdate(user, currentPassword);
+    }
+
+    if (emailChanged) await user.verifyBeforeUpdateEmail(normalizedEmail);
+    if (passwordChanged) await user.updatePassword(newPassword);
+
+    final cleanPhoneNumber = phoneNumber.trim();
+    final cachedUser = _localStorage.getCachedUser();
+    final currentProfile = cachedUser?.uid == user.uid ? cachedUser : null;
+    final updatedProfile =
+        (currentProfile ??
+                GymUserModel(
+                  uid: user.uid,
+                  email: user.email!,
+                  displayName: user.displayName ?? 'Alumno Bonobos',
+                  role: UserRole.student,
+                  authProvider:
+                      user.providerData.any(
+                        (info) => info.providerId == 'google.com',
+                      )
+                      ? 'google'
+                      : 'password',
+                ))
+            .copyWith(
+              email: user.email!,
+              phoneNumber: cleanPhoneNumber.isEmpty ? null : cleanPhoneNumber,
+              clearPhoneNumber: cleanPhoneNumber.isEmpty,
+              birthDate: birthDate,
+              clearBirthDate: birthDate == null,
+            );
+
+    await _firestore.collection('users').doc(user.uid).set({
+      'uid': user.uid,
+      'email': user.email,
+      'phoneNumber': cleanPhoneNumber.isEmpty ? null : cleanPhoneNumber,
+      'birthDate': birthDate?.toIso8601String(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+    await _localStorage.saveCurrentUser(updatedProfile);
+    return updatedProfile;
+  }
+
+  Future<void> _reauthenticateForProfileUpdate(
+    User user,
+    String? currentPassword,
+  ) async {
+    final hasPasswordProvider = user.providerData.any(
+      (info) => info.providerId == 'password',
+    );
+    if (hasPasswordProvider) {
+      if (currentPassword == null || currentPassword.isEmpty) {
+        throw ArgumentError(
+          'Ingresa tu clave actual para confirmar el cambio.',
+        );
+      }
+      final credential = EmailAuthProvider.credential(
+        email: user.email!,
+        password: currentPassword,
+      );
+      await user.reauthenticateWithCredential(credential);
+      return;
+    }
+
+    final hasGoogleProvider = user.providerData.any(
+      (info) => info.providerId == 'google.com',
+    );
+    if (hasGoogleProvider) {
+      final googleUser = await _googleSignIn.signIn();
+      if (googleUser == null) {
+        throw FirebaseAuthException(
+          code: 'user-cancelled',
+          message: 'Se canceló la confirmación con Google.',
+        );
+      }
+      if (googleUser.email.toLowerCase() != user.email?.toLowerCase()) {
+        throw FirebaseAuthException(
+          code: 'wrong-account',
+          message: 'Confirma el cambio con la cuenta de Google del perfil.',
+        );
+      }
+      final googleAuth = await googleUser.authentication;
+      final credential = GoogleAuthProvider.credential(
+        accessToken: googleAuth.accessToken,
+        idToken: googleAuth.idToken,
+      );
+      await user.reauthenticateWithCredential(credential);
+      return;
+    }
+
+    throw FirebaseAuthException(
+      code: 'provider-not-supported',
+      message: 'Este método de acceso no permite actualizar el perfil.',
+    );
   }
 
   Future<String> updateProfilePhoto(File imageFile) async {
@@ -215,6 +354,16 @@ class AuthService {
         snapshot.data()!,
         fallbackUid: firebaseUser.uid,
       );
+      final authEmail = firebaseUser.email?.trim();
+      if (authEmail != null &&
+          authEmail.isNotEmpty &&
+          profile.email != authEmail) {
+        profile = profile.copyWith(email: authEmail);
+        await docRef.set({
+          'uid': firebaseUser.uid,
+          'email': authEmail,
+        }, SetOptions(merge: true));
+      }
       final authDisplayName = firebaseUser.displayName?.trim();
       if (profile.displayName == 'Alumno Bonobos' &&
           authDisplayName != null &&

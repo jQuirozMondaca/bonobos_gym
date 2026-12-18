@@ -362,6 +362,18 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                     'Correo',
                     member.email,
                   ),
+                  _buildMemberDetail(
+                    Icons.cake_outlined,
+                    'Fecha de nacimiento',
+                    member.birthDate == null
+                        ? 'No informada'
+                        : _formatMemberDate(member.birthDate!),
+                  ),
+                  _buildMemberDetail(
+                    Icons.cake_outlined,
+                    'Edad',
+                    member.age == null ? 'No disponible' : '${member.age} años',
+                  ),
                 ],
               ),
             ),
@@ -428,6 +440,9 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       ),
     );
   }
+
+  String _formatMemberDate(DateTime date) =>
+      '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
 
   /// Asigna un nuevo ejercicio al alumno seleccionado en Firestore.
   Future<void> _assignExercise() async {

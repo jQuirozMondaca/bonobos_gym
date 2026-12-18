@@ -7,6 +7,7 @@ class GymUserModel {
   final String email;
   final String displayName;
   final String? phoneNumber;
+  final DateTime? birthDate;
   final String? photoUrl;
   final UserRole role;
   final String authProvider; // Ej: 'password', 'google'
@@ -17,6 +18,7 @@ class GymUserModel {
     required this.email,
     required this.displayName,
     this.phoneNumber,
+    this.birthDate,
     this.photoUrl,
     this.role = UserRole.student,
     this.authProvider = 'password',
@@ -24,6 +26,19 @@ class GymUserModel {
   });
 
   bool get isAdmin => role == UserRole.admin;
+
+  int? get age {
+    final date = birthDate;
+    if (date == null) return null;
+
+    final today = DateTime.now();
+    var years = today.year - date.year;
+    if (today.month < date.month ||
+        (today.month == date.month && today.day < date.day)) {
+      years--;
+    }
+    return years >= 0 ? years : null;
+  }
 
   /// Convierte el rol de enum a texto para guardar en Firestore o almacenamiento local.
   static String _roleToString(UserRole role) {
@@ -48,12 +63,20 @@ class GymUserModel {
     } else if (rawCreatedAt is String && rawCreatedAt.isNotEmpty) {
       parsedDate = DateTime.tryParse(rawCreatedAt);
     }
+    final rawBirthDate = map['birthDate'];
+    DateTime? parsedBirthDate;
+    if (rawBirthDate is DateTime) {
+      parsedBirthDate = rawBirthDate;
+    } else if (rawBirthDate is String && rawBirthDate.isNotEmpty) {
+      parsedBirthDate = DateTime.tryParse(rawBirthDate);
+    }
 
     return GymUserModel(
       uid: (map['uid'] as String?) ?? fallbackUid ?? '',
       email: (map['email'] as String?) ?? '',
       displayName: (map['displayName'] as String?) ?? 'Alumno Bonobos',
       phoneNumber: map['phoneNumber'] as String?,
+      birthDate: parsedBirthDate,
       photoUrl: map['photoUrl'] as String?,
       role: _roleFromString(map['role'] as String?),
       authProvider: (map['authProvider'] as String?) ?? 'password',
@@ -68,6 +91,7 @@ class GymUserModel {
       'email': email,
       'displayName': displayName,
       'phoneNumber': phoneNumber,
+      'birthDate': birthDate?.toIso8601String(),
       'photoUrl': photoUrl,
       'role': _roleToString(role),
       'authProvider': authProvider,
@@ -80,6 +104,9 @@ class GymUserModel {
     String? email,
     String? displayName,
     String? phoneNumber,
+    DateTime? birthDate,
+    bool clearBirthDate = false,
+    bool clearPhoneNumber = false,
     String? photoUrl,
     UserRole? role,
     String? authProvider,
@@ -89,7 +116,8 @@ class GymUserModel {
       uid: uid ?? this.uid,
       email: email ?? this.email,
       displayName: displayName ?? this.displayName,
-      phoneNumber: phoneNumber ?? this.phoneNumber,
+      phoneNumber: clearPhoneNumber ? null : phoneNumber ?? this.phoneNumber,
+      birthDate: clearBirthDate ? null : birthDate ?? this.birthDate,
       photoUrl: photoUrl ?? this.photoUrl,
       role: role ?? this.role,
       authProvider: authProvider ?? this.authProvider,

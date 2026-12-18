@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../core/theme/app_theme.dart';
+import '../core/validation/password_policy.dart';
 import '../models/user_model.dart';
 import '../models/workout_models.dart';
 import '../services/auth_service.dart';
@@ -32,6 +33,7 @@ class StudentProfileTab extends StatefulWidget {
 
 class _StudentProfileTabState extends State<StudentProfileTab> {
   final ImagePicker _picker = ImagePicker();
+  late GymUserModel _profile;
   String? _photoUrl;
   File? _localPhotoFile;
   bool _uploadingPhoto = false;
@@ -39,6 +41,7 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
   @override
   void initState() {
     super.initState();
+    _profile = widget.user;
     _photoUrl =
         widget.user.photoUrl ??
         widget.authService.currentFirebaseUser?.photoURL;
@@ -133,25 +136,40 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
     );
   }
 
-  void _showChangePasswordDialog() {
+  void _showEditProfileDialog() {
     final messenger = ScaffoldMessenger.of(context);
     final formKey = GlobalKey<FormState>();
-    final oldPassCtrl = TextEditingController();
+    final emailCtrl = TextEditingController(text: _profile.email);
+    final phoneCtrl = TextEditingController(text: _profile.phoneNumber ?? '');
+    final currentPassCtrl = TextEditingController();
     final newPassCtrl = TextEditingController();
     final repeatPassCtrl = TextEditingController();
+    final firebaseUser = widget.authService.currentFirebaseUser;
+    final firebaseEmail = firebaseUser?.email ?? _profile.email;
+    final hasPasswordProvider =
+        firebaseUser?.providerData.any(
+          (info) => info.providerId == 'password',
+        ) ??
+        (_profile.authProvider == 'password');
     bool isSaving = false;
-    bool obscureOld = true;
+    bool obscureCurrent = true;
     bool obscureNew = true;
     bool obscureRepeat = true;
+    DateTime? selectedBirthDate = _profile.birthDate;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
 
-    showDialog(
+    String formatDate(DateTime date) =>
+        '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
+
+    showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (dialogCtx) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           backgroundColor: AppTheme.surfaceDark,
           title: const Text(
-            'CAMBIAR CLAVE',
+            'EDITAR PERFIL',
             style: TextStyle(
               color: AppTheme.textWhite,
               fontWeight: FontWeight.w900,
@@ -165,70 +183,189 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   TextFormField(
-                    controller: oldPassCtrl,
-                    obscureText: obscureOld,
+                    controller: emailCtrl,
+                    keyboardType: TextInputType.emailAddress,
                     style: const TextStyle(color: AppTheme.textWhite),
-                    decoration: InputDecoration(
-                      labelText: 'Clave anterior',
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          obscureOld ? Icons.visibility : Icons.visibility_off,
-                        ),
-                        onPressed: () =>
-                            setDialogState(() => obscureOld = !obscureOld),
-                      ),
+                    decoration: const InputDecoration(
+                      labelText: 'Correo electrónico',
+                      prefixIcon: Icon(Icons.email_outlined),
                     ),
-                    validator: (v) => (v == null || v.isEmpty)
-                        ? 'Ingresa tu clave actual'
-                        : null,
-                  ),
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: newPassCtrl,
-                    obscureText: obscureNew,
-                    style: const TextStyle(color: AppTheme.textWhite),
-                    decoration: InputDecoration(
-                      labelText: 'Nueva clave',
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          obscureNew ? Icons.visibility : Icons.visibility_off,
-                        ),
-                        onPressed: () =>
-                            setDialogState(() => obscureNew = !obscureNew),
-                      ),
-                    ),
-                    validator: (v) {
-                      if (v == null || v.length < 6) {
-                        return 'Mínimo 6 caracteres';
+                    validator: (value) {
+                      final email = value?.trim() ?? '';
+                      if (email.isEmpty || !email.contains('@')) {
+                        return 'Ingresa un correo válido';
                       }
                       return null;
                     },
                   ),
                   const SizedBox(height: 12),
                   TextFormField(
-                    controller: repeatPassCtrl,
-                    obscureText: obscureRepeat,
+                    controller: phoneCtrl,
+                    keyboardType: TextInputType.phone,
                     style: const TextStyle(color: AppTheme.textWhite),
-                    decoration: InputDecoration(
-                      labelText: 'Repetir nueva clave',
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          obscureRepeat
-                              ? Icons.visibility
-                              : Icons.visibility_off,
-                        ),
-                        onPressed: () => setDialogState(
-                          () => obscureRepeat = !obscureRepeat,
+                    decoration: const InputDecoration(
+                      labelText: 'Teléfono',
+                      prefixIcon: Icon(Icons.phone_outlined),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: isSaving
+                        ? null
+                        : () async {
+                            final selectedDate = selectedBirthDate;
+                            final initialDate =
+                                selectedDate != null &&
+                                    !selectedDate.isAfter(today)
+                                ? selectedDate
+                                : DateTime(
+                                    today.year - 18,
+                                    today.month,
+                                    today.day,
+                                  );
+                            final pickedDate = await showDatePicker(
+                              context: dialogCtx,
+                              initialDate: initialDate,
+                              firstDate: DateTime(1900),
+                              lastDate: today,
+                            );
+                            if (pickedDate != null) {
+                              setDialogState(() {
+                                selectedBirthDate = DateTime(
+                                  pickedDate.year,
+                                  pickedDate.month,
+                                  pickedDate.day,
+                                );
+                              });
+                            }
+                          },
+                    icon: const Icon(Icons.calendar_month),
+                    label: Text(
+                      selectedBirthDate == null
+                          ? 'FECHA DE NACIMIENTO'
+                          : 'NACIMIENTO: ${formatDate(selectedBirthDate!)}',
+                    ),
+                  ),
+                  if (selectedBirthDate != null)
+                    TextButton(
+                      onPressed: isSaving
+                          ? null
+                          : () =>
+                                setDialogState(() => selectedBirthDate = null),
+                      child: const Text('QUITAR FECHA'),
+                    ),
+                  const SizedBox(height: 8),
+                  const Divider(),
+                  if (hasPasswordProvider) ...[
+                    const Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'CAMBIAR CONTRASEÑA (OPCIONAL)',
+                        style: TextStyle(
+                          color: AppTheme.acidLime,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 12,
                         ),
                       ),
                     ),
-                    validator: (v) {
-                      if (v != newPassCtrl.text) {
-                        return 'Las claves nuevas no coinciden';
-                      }
-                      return null;
-                    },
-                  ),
+                    const SizedBox(height: 8),
+                    TextFormField(
+                      controller: currentPassCtrl,
+                      obscureText: obscureCurrent,
+                      style: const TextStyle(color: AppTheme.textWhite),
+                      decoration: InputDecoration(
+                        labelText: 'Contraseña actual',
+                        helperText: 'Requerida solo para cambiar el correo o la contraseña.',
+                        helperMaxLines: 2,
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            obscureCurrent
+                                ? Icons.visibility
+                                : Icons.visibility_off,
+                          ),
+                          onPressed: () => setDialogState(
+                            () => obscureCurrent = !obscureCurrent,
+                          ),
+                        ),
+                      ),
+                      validator: (value) {
+                        final emailChanged =
+                            emailCtrl.text.trim() != firebaseEmail;
+                        final passwordChanged =
+                            newPassCtrl.text.isNotEmpty ||
+                            repeatPassCtrl.text.isNotEmpty;
+                        if ((emailChanged || passwordChanged) &&
+                            (value == null || value.isEmpty)) {
+                          return 'Ingresa tu contraseña actual';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: newPassCtrl,
+                      obscureText: obscureNew,
+                      style: const TextStyle(color: AppTheme.textWhite),
+                      decoration: InputDecoration(
+                        labelText: 'Nueva contraseña',
+                        helperText: PasswordPolicy.instructions,
+                        helperMaxLines: 3,
+                        errorMaxLines: 3,
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            obscureNew
+                                ? Icons.visibility
+                                : Icons.visibility_off,
+                          ),
+                          onPressed: () =>
+                              setDialogState(() => obscureNew = !obscureNew),
+                        ),
+                      ),
+                      validator: (value) {
+                        if (newPassCtrl.text.isEmpty &&
+                            repeatPassCtrl.text.isEmpty) {
+                          return null;
+                        }
+                        return PasswordPolicy.validate(value);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: repeatPassCtrl,
+                      obscureText: obscureRepeat,
+                      style: const TextStyle(color: AppTheme.textWhite),
+                      decoration: InputDecoration(
+                        labelText: 'Repetir nueva contraseña',
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            obscureRepeat
+                                ? Icons.visibility
+                                : Icons.visibility_off,
+                          ),
+                          onPressed: () => setDialogState(
+                            () => obscureRepeat = !obscureRepeat,
+                          ),
+                        ),
+                      ),
+                      validator: (value) {
+                        if (newPassCtrl.text.isEmpty &&
+                            repeatPassCtrl.text.isEmpty) {
+                          return null;
+                        }
+                        if (value != newPassCtrl.text) {
+                          return 'Las contraseñas no coinciden';
+                        }
+                        return null;
+                      },
+                    ),
+                  ] else
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        'La contraseña está administrada por Google.',
+                        style: TextStyle(color: AppTheme.textMuted),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -248,28 +385,43 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
                       if (!formKey.currentState!.validate()) return;
                       setDialogState(() => isSaving = true);
                       try {
-                        await widget.authService.changePassword(
-                          currentPassword: oldPassCtrl.text.trim(),
-                          newPassword: newPassCtrl.text.trim(),
-                        );
+                        final requestedEmail = emailCtrl.text.trim();
+                        final updatedProfile = await widget.authService
+                            .updateStudentProfile(
+                              email: emailCtrl.text,
+                              phoneNumber: phoneCtrl.text,
+                              birthDate: selectedBirthDate,
+                              currentPassword: currentPassCtrl.text,
+                              newPassword: newPassCtrl.text.isEmpty
+                                  ? null
+                                  : newPassCtrl.text,
+                            );
                         if (!dialogCtx.mounted || !mounted) return;
+                        setState(() {
+                          _profile = updatedProfile;
+                          _photoUrl = updatedProfile.photoUrl ?? _photoUrl;
+                        });
                         Navigator.pop(dialogCtx);
                         messenger.showSnackBar(
-                          const SnackBar(
+                          SnackBar(
                             backgroundColor: AppTheme.surfaceDark,
                             content: Text(
-                              'Contraseña actualizada en Firebase ✓',
-                              style: TextStyle(color: AppTheme.acidLime),
+                              requestedEmail == updatedProfile.email
+                                  ? 'Perfil actualizado en Firebase ✓'
+                                  : 'Se envió un enlace de verificación a $requestedEmail. Confirma el correo para completar el cambio.',
+                              style: const TextStyle(color: AppTheme.acidLime),
                             ),
                           ),
                         );
-                      } catch (e) {
+                      } catch (error) {
                         setDialogState(() => isSaving = false);
                         if (!mounted) return;
                         messenger.showSnackBar(
                           SnackBar(
                             backgroundColor: AppTheme.dangerRed,
-                            content: Text('Error al cambiar clave: $e'),
+                            content: Text(
+                              'No se pudo actualizar el perfil: $error',
+                            ),
                           ),
                         );
                       }
@@ -280,7 +432,7 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
                       height: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : const Text('GUARDAR'),
+                  : const Text('GUARDAR CAMBIOS'),
             ),
           ],
         ),
@@ -290,7 +442,7 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
 
   String _attendancePeriodText() {
     final dates = <DateTime>[
-      if (widget.user.createdAt != null) widget.user.createdAt!,
+      if (_profile.createdAt != null) _profile.createdAt!,
       ...widget.savedLogsByExercise.values.map((l) => l.date),
     ]..sort();
 
@@ -305,6 +457,9 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
     }
     return '${fmt(dates.first)} — ${fmt(dates.last)}';
   }
+
+  String _formatDate(DateTime date) =>
+      '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
 
   double _maxWeightForExercise(AssignedExerciseModel ex) {
     double maxKg = ex.suggestedWeightKg;
@@ -326,6 +481,12 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
 
   @override
   Widget build(BuildContext context) {
+    final phoneNumber = _profile.phoneNumber?.trim();
+    final phoneText = phoneNumber == null || phoneNumber.isEmpty
+        ? 'No informado'
+        : phoneNumber;
+    final birthDate = _profile.birthDate;
+    final age = _profile.age;
     ImageProvider? avatarImage;
     if (_localPhotoFile != null) {
       avatarImage = FileImage(_localPhotoFile!);
@@ -336,10 +497,7 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Text(
-          'PERFIL DE USUARIO',
-          style: Theme.of(context).textTheme.headlineMedium,
-        ),
+        Text('MI PERFIL', style: Theme.of(context).textTheme.headlineMedium),
         const SizedBox(height: 16),
 
         Card(
@@ -391,26 +549,38 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  widget.user.displayName,
+                  _profile.displayName,
                   style: Theme.of(context).textTheme.titleLarge,
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  widget.user.email,
+                  _profile.email,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Teléfono: $phoneText',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  birthDate == null
+                      ? 'Fecha de nacimiento: No informada'
+                      : 'Nacimiento: ${_formatDate(birthDate)} · ${age == null ? 'Edad no disponible' : '$age años'}',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 14),
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
-                    onPressed: _showChangePasswordDialog,
+                    onPressed: _showEditProfileDialog,
                     icon: const Icon(
-                      Icons.lock_reset,
+                      Icons.edit_outlined,
                       color: AppTheme.acidLime,
                     ),
                     label: const Text(
-                      'CAMBIAR CLAVE',
+                      'EDITAR PERFIL',
                       style: TextStyle(
                         color: AppTheme.acidLime,
                         fontWeight: FontWeight.w800,

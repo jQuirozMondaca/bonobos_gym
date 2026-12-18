@@ -128,6 +128,7 @@ service cloud.firestore {
           'email',
           'displayName',
           'phoneNumber',
+          'birthDate',
           'photoUrl',
           'role',
           'authProvider',
@@ -144,7 +145,14 @@ service cloud.firestore {
             && request.resource.data.role == resource.data.role
             && request.resource.data.diff(resource.data)
               .affectedKeys()
-              .hasOnly(['displayName', 'photoUrl', 'updatedAt'])
+              .hasOnly([
+                'displayName',
+                'email',
+                'phoneNumber',
+                'birthDate',
+                'photoUrl',
+                'updatedAt'
+              ])
           )
         );
 

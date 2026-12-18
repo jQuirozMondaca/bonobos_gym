@@ -52,6 +52,7 @@ void main() {
       email: 'student@example.com',
       displayName: 'Camila Alumna',
       phoneNumber: '+56912345678',
+      birthDate: DateTime(today.year - 20, today.month, today.day),
     );
     final booking = GymBookingModel(
       id: 'student-1_slot_1',
@@ -114,5 +115,6 @@ void main() {
     expect(find.text('PERFIL DEL SOCIO'), findsOneWidget);
     expect(find.text('+56912345678'), findsOneWidget);
     expect(find.text('student@example.com'), findsOneWidget);
+    expect(find.text('20 años'), findsOneWidget);
   });
 }

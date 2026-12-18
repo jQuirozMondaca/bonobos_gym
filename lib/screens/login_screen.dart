@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/theme/app_theme.dart';
+import '../core/validation/password_policy.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../widgets/brand_widgets.dart';
@@ -278,7 +279,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                   color: AppTheme.acidLime,
                                 ),
                                 helperText: _isRegisterMode
-                                    ? 'Mínimo 8 caracteres: letras y números, una mayúscula y un carácter especial.'
+                                    ? PasswordPolicy.instructions
                                     : null,
                                 helperMaxLines: 3,
                                 errorMaxLines: 3,
@@ -297,20 +298,13 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ),
                               ),
                               validator: (value) {
-                                if (value == null) {
-                                  return 'Ingresa tu contraseña';
-                                }
                                 if (_isRegisterMode) {
-                                  if (value.length < 8) {
-                                    return 'Mínimo 8 caracteres';
+                                  return PasswordPolicy.validate(value);
+                                }
+                                if (value == null || value.length < 6) {
+                                  if (value == null) {
+                                    return 'Ingresa tu contraseña';
                                   }
-                                  final strongPassword = RegExp(
-                                    r'^(?=.*[A-Za-z])(?=.*\d)(?=.*[A-Z])(?=.*[^A-Za-z0-9\s]).{8,}$',
-                                  );
-                                  if (!strongPassword.hasMatch(value)) {
-                                    return 'Usa letras, números, una mayúscula y un carácter especial';
-                                  }
-                                } else if (value.length < 6) {
                                   return 'Mínimo 6 caracteres';
                                 }
                                 return null;

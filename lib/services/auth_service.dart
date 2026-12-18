@@ -33,6 +33,18 @@ class AuthService {
 
   User? get currentFirebaseUser => _auth.currentUser;
 
+  Future<GymUserModel> loadUserProfile(User firebaseUser) {
+    final providerId = firebaseUser.providerData
+        .map((provider) => provider.providerId)
+        .firstWhere(
+          (providerId) => providerId != 'firebase',
+          orElse: () => 'password',
+        );
+    final provider = providerId == 'google.com' ? 'google' : providerId;
+
+    return _loadOrCreateProfile(firebaseUser: firebaseUser, provider: provider);
+  }
+
   Future<GymUserModel> signUpWithEmail({
     required String email,
     required String password,

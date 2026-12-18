@@ -126,28 +126,24 @@ class _GorillaWatermarkPainter extends CustomPainter {
   }
 }
 
-/// Emblema circular de Bonobos Gym con la estética del logo:
-/// fondo negro, acentos en verde limón ácido, título BONOBOS en blanco
-/// y GYM destacado en verde limón.
+/// Logo oficial de Bonobos Gym.
 class BonobosLogoBadge extends StatelessWidget {
   final double size;
-  final bool showSubtitle;
 
-  const BonobosLogoBadge({
-    super.key,
-    this.size = 132,
-    this.showSubtitle = true,
-  });
+  const BonobosLogoBadge({super.key, this.size = 132});
 
   @override
   Widget build(BuildContext context) {
+    final borderWidth = size < 60 ? 1.5 : 2.5;
+
     return Container(
       width: size,
       height: size,
+      padding: EdgeInsets.all(borderWidth),
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         color: AppTheme.backgroundBlack,
-        border: Border.all(color: AppTheme.acidLime, width: 2.5),
+        border: Border.all(color: AppTheme.acidLime, width: borderWidth),
         boxShadow: [
           BoxShadow(
             color: AppTheme.acidLime.withValues(alpha: 0.22),
@@ -156,75 +152,12 @@ class BonobosLogoBadge extends StatelessWidget {
           ),
         ],
       ),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          // Marca de agua sutil del gorila dentro del círculo
-          GorillaWatermarkBackground(opacity: 0.12),
-
-          // Anillo interior decorativo tipo trazo de pincel/aro
-          Container(
-            width: size * 0.86,
-            height: size * 0.86,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: AppTheme.textMuted.withValues(alpha: 0.35),
-                width: 1.2,
-              ),
-            ),
-          ),
-
-          // Tipografía principal del emblema
-          Padding(
-            padding: EdgeInsets.symmetric(horizontal: size * 0.08),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (showSubtitle) ...[
-                  Text(
-                    'GIMNASIO PRIVADO',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: AppTheme.textWhite,
-                      fontSize: math.max(6.5, size * 0.052),
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.8,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                ],
-                Text(
-                  'BONOBOS',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: AppTheme.textWhite,
-                    fontSize: math.max(13, size * 0.145),
-                    fontWeight: FontWeight.w900,
-                    fontStyle: FontStyle.italic,
-                    letterSpacing: 0.6,
-                    height: 1.0,
-                  ),
-                ),
-                Text(
-                  'GYM',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: AppTheme.acidLime,
-                    fontSize: math.max(12, size * 0.135),
-                    fontWeight: FontWeight.w900,
-                    fontStyle: FontStyle.italic,
-                    letterSpacing: 1.2,
-                    height: 1.05,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
+      child: ClipOval(
+        child: Image.asset(
+          'assets/images/bonobos_logo.png',
+          fit: BoxFit.cover,
+          filterQuality: FilterQuality.high,
+        ),
       ),
     );
   }

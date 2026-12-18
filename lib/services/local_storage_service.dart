@@ -16,6 +16,7 @@ class LocalStorageService {
   static const String _bookingsBoxName = 'bonobos_bookings_box';
   static const String _bookingCancellationsBoxName =
       'bonobos_booking_cancellations_box';
+  static const String _holidaysBoxName = 'bonobos_holidays_box';
 
   static const String _currentUserKey = 'current_user';
 
@@ -28,6 +29,7 @@ class LocalStorageService {
       Hive.openBox<String>(_logsBoxName),
       Hive.openBox<String>(_bookingsBoxName),
       Hive.openBox<String>(_bookingCancellationsBoxName),
+      Hive.openBox<String>(_holidaysBoxName),
     ]);
   }
 
@@ -51,6 +53,32 @@ class LocalStorageService {
     final decoded = jsonDecode(raw) as Map<String, dynamic>;
     return GymUserModel.fromMap(decoded);
   }
+
+  Future<void> saveCachedChileHolidays(
+    int year,
+    Map<DateTime, String> holidays,
+  ) async {
+    final box = Hive.box<String>(_holidaysBoxName);
+    final encoded = {
+      for (final entry in holidays.entries)
+        _formatDateKey(entry.key): entry.value,
+    };
+    await box.put('chile_$year', jsonEncode(encoded));
+  }
+
+  Map<DateTime, String>? getCachedChileHolidays(int year) {
+    final raw = Hive.box<String>(_holidaysBoxName).get('chile_$year');
+    if (raw == null) return null;
+
+    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    return {
+      for (final entry in decoded.entries)
+        DateTime.parse(entry.key): entry.value as String,
+    };
+  }
+
+  String _formatDateKey(DateTime date) =>
+      '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
 
   // ---------------------------------------------------------------------------
   // EJERCICIOS ASIGNADOS POR ADMIN / COACH

@@ -10,7 +10,10 @@ import '../models/user_model.dart';
 import '../models/workout_models.dart';
 import '../services/alarm_sound_player.dart';
 import '../services/auth_service.dart';
+import '../services/chile_holiday_service.dart';
 import '../services/gym_data_service.dart';
+import '../services/rest_timer_countdown.dart';
+import '../services/rest_timer_notification_service.dart';
 import '../widgets/brand_widgets.dart';
 import '../widgets/student_profile_tab.dart';
 
@@ -25,26 +28,32 @@ class StudentHomeScreen extends StatefulWidget {
   final GymUserModel user;
   final AuthService authService;
   final GymDataService gymDataService;
-  final VoidCallback onLogout;
+  final ChileHolidayService holidayService;
+  final RestTimerNotificationService timerNotificationService;
 
   const StudentHomeScreen({
     super.key,
     required this.user,
     required this.authService,
     required this.gymDataService,
-    required this.onLogout,
+    required this.holidayService,
+    required this.timerNotificationService,
   });
 
   @override
   State<StudentHomeScreen> createState() => _StudentHomeScreenState();
 }
 
-class _StudentHomeScreenState extends State<StudentHomeScreen> {
+class _StudentHomeScreenState extends State<StudentHomeScreen>
+    with WidgetsBindingObserver {
   int _currentTabIndex = 0;
 
   // --- Estado de Rutina y Avances ---
   bool _loadingExercises = true;
+  bool _loadingHolidays = true;
   List<AssignedExerciseModel> _exercises = [];
+  Map<DateTime, String> _holidaysByDate = {};
+  String? _holidayError;
   // Mapa exerciseId -> lista de series editables del día
   final Map<String, List<SetLogEntry>> _sessionSetsByExercise = {};
   // Mapa exerciseId -> último registro guardado (para ver estado isSynced)
@@ -52,10 +61,15 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
 
   // --- Estado del Cronómetro de Descanso ---
   Timer? _restTimer;
+  DateTime? _timerDeadline;
   int _selectedPresetSeconds = 120;
   int _remainingSeconds = 120;
   bool _isTimerRunning = false;
+  bool _isPreparingTimer = false;
   bool _alarmTriggered = false;
+  bool _backgroundNotificationsEnabled = false;
+  bool _backgroundNotificationIsExact = false;
+  bool _wasInBackgroundDuringTimer = false;
   final AlarmSoundPlayer _alarmPlayer = AlarmSoundPlayer();
 
   // --- Estado de Horarios y Reservas ---
@@ -69,15 +83,37 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initWeekDays();
+    unawaited(_loadHolidays());
     _loadInitialData();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _restTimer?.cancel();
+    unawaited(_cancelTimerNotification());
     _alarmPlayer.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused) {
+      if (_isTimerRunning) _wasInBackgroundDuringTimer = true;
+      return;
+    }
+
+    if (state == AppLifecycleState.resumed) {
+      final notificationWillHaveAlerted =
+          _wasInBackgroundDuringTimer && _backgroundNotificationIsExact;
+      _wasInBackgroundDuringTimer = false;
+      _updateTimerFromClock(
+        notificationWillHaveAlerted: notificationWillHaveAlerted,
+      );
+    }
   }
 
   /// Genera 7 días consecutivos a partir de hoy para mostrar "Lun 26", "Mar 27", etc.
@@ -86,6 +122,36 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     final today = DateTime(now.year, now.month, now.day);
     _weekDays = List.generate(7, (i) => today.add(Duration(days: i)));
   }
+
+  Future<void> _loadHolidays() async {
+    setState(() {
+      _loadingHolidays = true;
+      _holidayError = null;
+    });
+    try {
+      final years = _weekDays.map((day) => day.year).toSet();
+      final holidaysByYear = await Future.wait(
+        years.map(widget.holidayService.getHolidays),
+      );
+      final holidays = <DateTime, String>{
+        for (final yearHolidays in holidaysByYear) ...yearHolidays,
+      };
+      if (!mounted) return;
+      setState(() {
+        _holidaysByDate = holidays;
+        _loadingHolidays = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loadingHolidays = false;
+        _holidayError = error.toString();
+      });
+    }
+  }
+
+  String? _holidayNameFor(DateTime date) =>
+      _holidaysByDate[DateTime(date.year, date.month, date.day)];
 
   /// Carga ejercicios asignados, intenta sincronizar pendientes y prepara series base.
   Future<void> _loadInitialData() async {
@@ -302,6 +368,11 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
 
   void _selectPreset(int seconds) {
     _restTimer?.cancel();
+    _timerDeadline = null;
+    _backgroundNotificationsEnabled = false;
+    _backgroundNotificationIsExact = false;
+    _wasInBackgroundDuringTimer = false;
+    unawaited(_cancelTimerNotification());
     _alarmPlayer.stop();
     setState(() {
       _selectedPresetSeconds = seconds;
@@ -312,48 +383,161 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
   }
 
   void _adjustSeconds(int delta) {
+    _updateTimerFromClock();
     final next = (_remainingSeconds + delta).clamp(15, 600);
+    final deadline = _isTimerRunning
+        ? DateTime.now().add(Duration(seconds: next))
+        : null;
     setState(() {
       _remainingSeconds = next;
       _alarmTriggered = false;
+      if (deadline != null) _timerDeadline = deadline;
     });
+    if (deadline != null && _backgroundNotificationsEnabled) {
+      unawaited(_scheduleTimerNotification(deadline));
+    }
   }
 
-  void _startTimer({int? seconds}) {
+  Future<void> _startTimer({int? seconds}) async {
+    if (_isPreparingTimer) return;
     _restTimer?.cancel();
-    _alarmPlayer.stop();
+    await _alarmPlayer.stop();
+    if (!mounted) return;
+
+    final durationSeconds =
+        seconds ??
+        (_remainingSeconds <= 0 ? _selectedPresetSeconds : _remainingSeconds);
+    setState(() => _isPreparingTimer = true);
+
+    var notificationStatus = RestTimerNotificationStatus.unsupported;
+    Object? notificationError;
+    try {
+      notificationStatus = await widget.timerNotificationService
+          .requestPermissions();
+    } catch (error) {
+      notificationError = error;
+    }
+    if (!mounted) return;
+
+    final deadline = DateTime.now().add(Duration(seconds: durationSeconds));
+    _timerDeadline = deadline;
+    _backgroundNotificationsEnabled = false;
+    _backgroundNotificationIsExact = false;
     setState(() {
-      if (seconds != null) {
-        _selectedPresetSeconds = seconds;
-        _remainingSeconds = seconds;
-      } else if (_remainingSeconds <= 0) {
-        _remainingSeconds = _selectedPresetSeconds;
-      }
+      if (seconds != null) _selectedPresetSeconds = seconds;
+      _remainingSeconds = durationSeconds;
       _isTimerRunning = true;
+      _isPreparingTimer = false;
       _alarmTriggered = false;
     });
 
-    _restTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) {
-        timer.cancel();
-        return;
+    _restTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _updateTimerFromClock(),
+    );
+
+    if (notificationStatus == RestTimerNotificationStatus.enabled ||
+        notificationStatus == RestTimerNotificationStatus.approximate) {
+      try {
+        await widget.timerNotificationService.schedule(deadline);
+        _backgroundNotificationsEnabled = true;
+        _backgroundNotificationIsExact =
+            notificationStatus == RestTimerNotificationStatus.enabled;
+      } catch (error) {
+        notificationError = error;
       }
-      if (_remainingSeconds > 1) {
-        setState(() => _remainingSeconds--);
-      } else {
-        timer.cancel();
-        _triggerAlarm();
-      }
-    });
+    }
+
+    if (!mounted) return;
+    final message = notificationError != null
+        ? 'No se pudo programar el aviso en segundo plano: $notificationError'
+        : switch (notificationStatus) {
+            RestTimerNotificationStatus.denied => 'Sin permiso de notificaciones. El cronómetro avisará al volver a la app.',
+            RestTimerNotificationStatus.approximate => 'Aviso programado; Android podría retrasarlo sin permiso de alarma exacta.',
+            RestTimerNotificationStatus.unsupported => 'Este dispositivo no admite avisos en segundo plano; el cronómetro seguirá contando.',
+            RestTimerNotificationStatus.enabled => null,
+          };
+    if (message != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  void _updateTimerFromClock({bool notificationWillHaveAlerted = false}) {
+    if (!_isTimerRunning || _timerDeadline == null) return;
+
+    final seconds = RestTimerCountdown.secondsRemaining(
+      _timerDeadline!,
+      DateTime.now(),
+    );
+    if (seconds == 0) {
+      _finishTimer(playAlarm: !notificationWillHaveAlerted);
+    } else if (seconds != _remainingSeconds && mounted) {
+      setState(() => _remainingSeconds = seconds);
+    }
+  }
+
+  void _finishTimer({required bool playAlarm}) {
+    _restTimer?.cancel();
+    _timerDeadline = null;
+    _backgroundNotificationsEnabled = false;
+    _backgroundNotificationIsExact = false;
+    if (!playAlarm) unawaited(_cancelTimerNotification());
+    if (mounted) {
+      setState(() {
+        _remainingSeconds = 0;
+        _isTimerRunning = false;
+        _alarmTriggered = !playAlarm;
+      });
+    }
+    if (playAlarm) unawaited(_triggerAlarm(repeatCount: 3));
+  }
+
+  Future<void> _scheduleTimerNotification(DateTime deadline) async {
+    try {
+      await widget.timerNotificationService.schedule(deadline);
+    } catch (error) {
+      _backgroundNotificationsEnabled = false;
+      _backgroundNotificationIsExact = false;
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('No se pudo actualizar el aviso: $error')),
+      );
+    }
+  }
+
+  Future<void> _cancelTimerNotification() async {
+    try {
+      await widget.timerNotificationService.cancel();
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('No se pudo cancelar el aviso: $error')),
+      );
+    }
   }
 
   void _pauseTimer() {
+    _updateTimerFromClock();
+    if (!_isTimerRunning) return;
     _restTimer?.cancel();
-    setState(() => _isTimerRunning = false);
+    _timerDeadline = null;
+    _backgroundNotificationsEnabled = false;
+    _backgroundNotificationIsExact = false;
+    unawaited(_cancelTimerNotification());
+    setState(() {
+      _isTimerRunning = false;
+      _wasInBackgroundDuringTimer = false;
+    });
   }
 
   void _resetTimer() {
     _restTimer?.cancel();
+    _timerDeadline = null;
+    _backgroundNotificationsEnabled = false;
+    _backgroundNotificationIsExact = false;
+    _wasInBackgroundDuringTimer = false;
+    unawaited(_cancelTimerNotification());
     _alarmPlayer.stop();
     setState(() {
       _isTimerRunning = false;
@@ -363,11 +547,25 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
   }
 
   /// Dispara gorila.mp3, señal sonora del sistema y vibración al llegar a 0.
-  Future<void> _triggerAlarm() async {
+  Future<void> _triggerAlarm({int repeatCount = 1}) async {
+    _restTimer?.cancel();
+    _timerDeadline = null;
+    _backgroundNotificationsEnabled = false;
+    _backgroundNotificationIsExact = false;
+    unawaited(_cancelTimerNotification());
+    if (mounted) {
+      setState(() {
+        _remainingSeconds = 0;
+        _isTimerRunning = false;
+      });
+    }
     HapticFeedback.heavyImpact();
     SystemSound.play(SystemSoundType.alert);
     try {
-      await _alarmPlayer.playAlarm(assetPath: 'sounds/gorila.mp3');
+      await _alarmPlayer.playAlarm(
+        assetPath: 'sounds/gorila.mp3',
+        repeatCount: repeatCount,
+      );
     } catch (_) {
       // Si falla el reproductor de audio, el sonido del sistema y vibración ya actuaron
     }
@@ -392,6 +590,14 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
 
   Future<void> _toggleSlotBooking(DateTime day, GymTimeSlot slot) async {
     final alreadyBooked = _myBookedSlotIds.contains(slot.id);
+    if (_holidayNameFor(day) != null && !alreadyBooked) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No se puede reservar en un día festivo.'),
+        ),
+      );
+      return;
+    }
     final bookedCount = _slotBookingCounts[slot.id] ?? 0;
 
     if (alreadyBooked) {
@@ -536,7 +742,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
       appBar: AppBar(
         title: Row(
           children: [
-            const BonobosLogoBadge(size: 38, showSubtitle: false),
+            const BonobosLogoBadge(size: 46),
             const SizedBox(width: 10),
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -560,7 +766,6 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
             icon: const Icon(Icons.logout, color: AppTheme.textMuted),
             onPressed: () async {
               await widget.authService.signOut();
-              widget.onLogout();
             },
           ),
         ],
@@ -811,13 +1016,15 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                     selected: selected,
                     selectedColor: AppTheme.acidLime,
                     backgroundColor: AppTheme.surfaceDark,
+                    onSelected: _isPreparingTimer
+                        ? null
+                        : (_) => _selectPreset(sec),
                     labelStyle: TextStyle(
                       color: selected
                           ? AppTheme.backgroundBlack
                           : AppTheme.textWhite,
                       fontWeight: FontWeight.w800,
                     ),
-                    onSelected: (_) => _selectPreset(sec),
                   ),
                 );
               }).toList(),
@@ -874,12 +1081,16 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 OutlinedButton(
-                  onPressed: () => _adjustSeconds(-15),
+                  onPressed: _isPreparingTimer
+                      ? null
+                      : () => _adjustSeconds(-15),
                   child: const Text('-15s'),
                 ),
                 const SizedBox(width: 12),
                 OutlinedButton(
-                  onPressed: () => _adjustSeconds(15),
+                  onPressed: _isPreparingTimer
+                      ? null
+                      : () => _adjustSeconds(15),
                   child: const Text('+15s'),
                 ),
               ],
@@ -892,15 +1103,29 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 ElevatedButton.icon(
-                  onPressed: _isTimerRunning
+                  onPressed: _isPreparingTimer
+                      ? null
+                      : _isTimerRunning
                       ? _pauseTimer
                       : () => _startTimer(),
-                  icon: Icon(_isTimerRunning ? Icons.pause : Icons.play_arrow),
-                  label: Text(_isTimerRunning ? 'PAUSAR' : 'INICIAR'),
+                  icon: _isPreparingTimer
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(_isTimerRunning ? Icons.pause : Icons.play_arrow),
+                  label: Text(
+                    _isPreparingTimer
+                        ? 'PREPARANDO...'
+                        : _isTimerRunning
+                        ? 'PAUSAR'
+                        : 'INICIAR',
+                  ),
                 ),
                 const SizedBox(width: 12),
                 OutlinedButton.icon(
-                  onPressed: _resetTimer,
+                  onPressed: _isPreparingTimer ? null : _resetTimer,
                   icon: const Icon(Icons.replay),
                   label: const Text('REINICIAR'),
                 ),
@@ -909,7 +1134,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
 
             const SizedBox(height: 12),
             TextButton.icon(
-              onPressed: _triggerAlarm,
+              onPressed: _isPreparingTimer ? null : _triggerAlarm,
               icon: const Icon(Icons.alarm, color: AppTheme.acidLime),
               label: const Text(
                 'Probar alarma de inicio/fin',
@@ -925,7 +1150,10 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
   /// Pestaña 3: Selección de horarios por día con fecha, aforo 15 y regla 3h.
   Widget _buildScheduleTab() {
     final selectedDay = _weekDays[_selectedDayIndex];
-    final slots = GymSchedule.getSlotsForDate(selectedDay);
+    final holidayName = _holidayNameFor(selectedDay);
+    final slots = holidayName == null
+        ? GymSchedule.getSlotsForDate(selectedDay)
+        : <GymTimeSlot>[];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -958,7 +1186,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
 
         // Selector horizontal de días con formato "Lun 26"
         SizedBox(
-          height: 54,
+          height: 62,
           child: ListView.separated(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             scrollDirection: Axis.horizontal,
@@ -967,29 +1195,57 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
             itemBuilder: (context, idx) {
               final day = _weekDays[idx];
               final isSelected = idx == _selectedDayIndex;
-              return GestureDetector(
-                onTap: () => setState(() => _selectedDayIndex = idx),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: isSelected
-                        ? AppTheme.acidLime
-                        : AppTheme.surfaceDark,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: isSelected
+              final name = _holidayNameFor(day);
+              final isHoliday = name != null;
+              return Tooltip(
+                message: name ?? GymSchedule.formatDayWithDate(day),
+                child: GestureDetector(
+                  onTap: () => setState(() => _selectedDayIndex = idx),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: isHoliday
+                          ? AppTheme.dangerRed
+                          : isSelected
                           ? AppTheme.acidLime
-                          : AppTheme.borderDark,
+                          : AppTheme.surfaceDark,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: isSelected && isHoliday
+                            ? AppTheme.textWhite
+                            : isSelected
+                            ? AppTheme.acidLime
+                            : isHoliday
+                            ? AppTheme.dangerRed
+                            : AppTheme.borderDark,
+                        width: isSelected && isHoliday ? 2 : 1,
+                      ),
                     ),
-                  ),
-                  child: Text(
-                    GymSchedule.formatDayWithDate(day),
-                    style: TextStyle(
-                      color: isSelected
-                          ? AppTheme.backgroundBlack
-                          : AppTheme.textWhite,
-                      fontWeight: FontWeight.w800,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          GymSchedule.formatDayWithDate(day),
+                          style: TextStyle(
+                            color: isHoliday
+                                ? AppTheme.textWhite
+                                : isSelected
+                                ? AppTheme.backgroundBlack
+                                : AppTheme.textWhite,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        if (isHoliday)
+                          const Text(
+                            'FERIADO',
+                            style: TextStyle(
+                              color: AppTheme.textWhite,
+                              fontSize: 9,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ),
@@ -1002,86 +1258,141 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
 
         // Lista de bloques del día seleccionado
         Expanded(
-          child: ListView.separated(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-            itemCount: slots.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 10),
-            itemBuilder: (context, idx) {
-              final slot = slots[idx];
-              final bookedCount = _slotBookingCounts[slot.id] ?? 0;
-              final isMine = _myBookedSlotIds.contains(slot.id);
-              final isFull = !GymSchedule.hasAvailableSpot(
-                currentReservedCount: bookedCount,
-                maxCapacity: slot.maxCapacity,
-              );
-              final canCancelNow = GymSchedule.canCancelBooking(
-                bookingDate: selectedDay,
-                slot: slot,
-              );
-
-              return Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Row(
+          child: _loadingHolidays
+              ? const Center(child: CircularProgressIndicator())
+              : _holidayError != null
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                      Text(
+                        'No se pudieron cargar los feriados: $_holidayError',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: AppTheme.dangerRed),
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton(
+                        onPressed: _loadHolidays,
+                        child: const Text('REINTENTAR'),
+                      ),
+                    ],
+                  ),
+                )
+              : holidayName != null
+              ? Center(
+                  child: Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.event_busy,
+                            color: AppTheme.dangerRed,
+                            size: 36,
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            holidayName,
+                            style: Theme.of(context).textTheme.titleMedium
+                                ?.copyWith(color: AppTheme.dangerRed),
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 4),
+                          const Text('Día festivo: no hay turnos disponibles.'),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                  itemCount: slots.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 10),
+                  itemBuilder: (context, idx) {
+                    final slot = slots[idx];
+                    final bookedCount = _slotBookingCounts[slot.id] ?? 0;
+                    final isMine = _myBookedSlotIds.contains(slot.id);
+                    final isFull = !GymSchedule.hasAvailableSpot(
+                      currentReservedCount: bookedCount,
+                      maxCapacity: slot.maxCapacity,
+                    );
+                    final canCancelNow = GymSchedule.canCancelBooking(
+                      bookingDate: selectedDay,
+                      slot: slot,
+                    );
+
+                    return Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Row(
                           children: [
-                            Text(
-                              '${slot.label} · ${slot.rangeText}',
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'Aforo: $bookedCount / ${slot.maxCapacity} personas (${slot.durationMinutes} min)',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: isFull
-                                    ? AppTheme.dangerRed
-                                    : AppTheme.textMuted,
-                                fontWeight: FontWeight.w600,
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${slot.label} · ${slot.rangeText}',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium,
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Aforo: $bookedCount / ${slot.maxCapacity} personas (${slot.durationMinutes} min)',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: isFull
+                                          ? AppTheme.dangerRed
+                                          : AppTheme.textMuted,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
+                            if (isMine)
+                              OutlinedButton(
+                                onPressed: canCancelNow
+                                    ? () =>
+                                          _toggleSlotBooking(selectedDay, slot)
+                                    : null,
+                                style: OutlinedButton.styleFrom(
+                                  backgroundColor: canCancelNow
+                                      ? Colors.transparent
+                                      : AppTheme.borderDark,
+                                  disabledBackgroundColor: AppTheme.borderDark,
+                                  side: BorderSide(
+                                    color: canCancelNow
+                                        ? AppTheme.dangerRed
+                                        : AppTheme.borderDark,
+                                  ),
+                                ),
+                                child: Text(
+                                  canCancelNow ? 'CANCELAR' : 'ANULADO',
+                                  style: TextStyle(
+                                    color: canCancelNow
+                                        ? AppTheme.dangerRed
+                                        : AppTheme.textMuted,
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              )
+                            else
+                              ElevatedButton(
+                                onPressed: isFull
+                                    ? null
+                                    : () =>
+                                          _toggleSlotBooking(selectedDay, slot),
+                                child: Text(isFull ? 'LLENO' : 'RESERVAR'),
+                              ),
                           ],
                         ),
                       ),
-                      if (isMine)
-                        OutlinedButton(
-                          onPressed: canCancelNow
-                              ? () => _toggleSlotBooking(selectedDay, slot)
-                              : null,
-                          style: OutlinedButton.styleFrom(
-                            side: BorderSide(
-                              color: canCancelNow
-                                  ? AppTheme.dangerRed
-                                  : AppTheme.borderDark,
-                            ),
-                          ),
-                          child: Text(
-                            canCancelNow ? 'CANCELAR' : '< 3H BLOQ.',
-                            style: TextStyle(
-                              color: canCancelNow
-                                  ? AppTheme.dangerRed
-                                  : AppTheme.textMuted,
-                              fontWeight: FontWeight.w800,
-                              fontSize: 12,
-                            ),
-                          ),
-                        )
-                      else
-                        ElevatedButton(
-                          onPressed: isFull
-                              ? null
-                              : () => _toggleSlotBooking(selectedDay, slot),
-                          child: Text(isFull ? 'LLENO' : 'RESERVAR'),
-                        ),
-                    ],
-                  ),
+                    );
+                  },
                 ),
-              );
-            },
-          ),
         ),
       ],
     );

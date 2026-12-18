@@ -16,14 +16,12 @@ class AdminHomeScreen extends StatefulWidget {
   final GymUserModel adminUser;
   final AuthService authService;
   final GymDataService gymDataService;
-  final VoidCallback onLogout;
 
   const AdminHomeScreen({
     super.key,
     required this.adminUser,
     required this.authService,
     required this.gymDataService,
-    required this.onLogout,
   });
 
   @override
@@ -180,7 +178,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       appBar: AppBar(
         title: Row(
           children: [
-            const BonobosLogoBadge(size: 38, showSubtitle: false),
+            const BonobosLogoBadge(size: 46),
             const SizedBox(width: 10),
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -212,7 +210,6 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
             icon: const Icon(Icons.logout, color: AppTheme.textMuted),
             onPressed: () async {
               await widget.authService.signOut();
-              widget.onLogout();
             },
           ),
         ],
@@ -262,11 +259,13 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                           DropdownButtonFormField<GymUserModel>(
                             initialValue: _selectedStudent,
                             dropdownColor: AppTheme.surfaceDark,
+                            isExpanded: true,
                             items: _students.map((student) {
                               return DropdownMenuItem<GymUserModel>(
                                 value: student,
                                 child: Text(
-                                  '${student.displayName} (${student.email})',
+                                  student.displayName,
+                                  maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               );

@@ -9,8 +9,10 @@ import 'screens/admin_home_screen.dart';
 import 'screens/login_screen.dart';
 import 'screens/student_home_screen.dart';
 import 'services/auth_service.dart';
+import 'services/chile_holiday_service.dart';
 import 'services/gym_data_service.dart';
 import 'services/local_storage_service.dart';
+import 'services/rest_timer_notification_service.dart';
 
 /// Punto de entrada principal de la aplicación móvil Bonobos Gym (iOS y Android).
 Future<void> main() async {
@@ -35,52 +37,35 @@ Future<void> main() async {
 
   final authService = AuthService(localStorage);
   final gymDataService = GymDataService(localStorage);
+  final holidayService = ChileHolidayService(localStorage);
+  final timerNotificationService = RestTimerNotificationService();
 
   runApp(
     BonobosGymApp(
       firebaseReady: firebaseReady,
-      localStorage: localStorage,
       authService: authService,
       gymDataService: gymDataService,
+      holidayService: holidayService,
+      timerNotificationService: timerNotificationService,
     ),
   );
 }
 
-class BonobosGymApp extends StatefulWidget {
+class BonobosGymApp extends StatelessWidget {
   final bool firebaseReady;
-  final LocalStorageService localStorage;
   final AuthService authService;
   final GymDataService gymDataService;
+  final ChileHolidayService holidayService;
+  final RestTimerNotificationService timerNotificationService;
 
   const BonobosGymApp({
     super.key,
     required this.firebaseReady,
-    required this.localStorage,
     required this.authService,
     required this.gymDataService,
+    required this.holidayService,
+    required this.timerNotificationService,
   });
-
-  @override
-  State<BonobosGymApp> createState() => _BonobosGymAppState();
-}
-
-class _BonobosGymAppState extends State<BonobosGymApp> {
-  GymUserModel? _activeUser;
-
-  @override
-  void initState() {
-    super.initState();
-    // Carga usuario guardado en caché local para respuesta rápida inicial
-    _activeUser = widget.localStorage.getCachedUser();
-  }
-
-  void _handleAuthenticated(GymUserModel user) {
-    setState(() => _activeUser = user);
-  }
-
-  void _handleLogout() {
-    setState(() => _activeUser = null);
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -93,7 +78,7 @@ class _BonobosGymAppState extends State<BonobosGymApp> {
   }
 
   Widget _buildRootScreen() {
-    if (!widget.firebaseReady) {
+    if (!firebaseReady) {
       return const Scaffold(
         body: Center(
           child: Padding(
@@ -108,7 +93,7 @@ class _BonobosGymAppState extends State<BonobosGymApp> {
     }
 
     return StreamBuilder<User?>(
-      stream: widget.authService.authStateChanges,
+      stream: authService.authStateChanges,
       builder: (context, snapshot) {
         final firebaseUser = snapshot.data;
 
@@ -126,40 +111,51 @@ class _BonobosGymAppState extends State<BonobosGymApp> {
           );
         }
 
-        // El perfil local solo complementa una sesión Firebase del mismo usuario.
+        // El rol se obtiene del perfil remoto para reflejar cambios recientes.
         if (firebaseUser == null) {
-          return LoginScreen(
-            authService: widget.authService,
-            onAuthenticated: _handleAuthenticated,
-          );
+          return LoginScreen(authService: authService);
         }
 
-        final cachedProfile = _activeUser?.uid == firebaseUser.uid
-            ? _activeUser
-            : null;
-        final currentProfile =
-            cachedProfile ??
-            GymUserModel(
-              uid: firebaseUser.uid,
-              email: firebaseUser.email ?? '',
-              displayName: firebaseUser.displayName ?? 'Alumno Bonobos',
-              role: UserRole.student,
+        return FutureBuilder<GymUserModel>(
+          future: authService.loadUserProfile(firebaseUser),
+          builder: (context, profileSnapshot) {
+            if (profileSnapshot.connectionState == ConnectionState.waiting) {
+              return const Scaffold(
+                body: Center(child: CircularProgressIndicator()),
+              );
+            }
+
+            if (profileSnapshot.hasError) {
+              return Scaffold(
+                body: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      'No se pudo cargar el perfil: ${profileSnapshot.error}',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ),
+              );
+            }
+
+            final currentProfile = profileSnapshot.data!;
+            if (currentProfile.isAdmin) {
+              return AdminHomeScreen(
+                adminUser: currentProfile,
+                authService: authService,
+                gymDataService: gymDataService,
+              );
+            }
+
+            return StudentHomeScreen(
+              user: currentProfile,
+              authService: authService,
+              gymDataService: gymDataService,
+              holidayService: holidayService,
+              timerNotificationService: timerNotificationService,
             );
-
-        if (currentProfile.isAdmin) {
-          return AdminHomeScreen(
-            adminUser: currentProfile,
-            authService: widget.authService,
-            gymDataService: widget.gymDataService,
-            onLogout: _handleLogout,
-          );
-        }
-
-        return StudentHomeScreen(
-          user: currentProfile,
-          authService: widget.authService,
-          gymDataService: widget.gymDataService,
-          onLogout: _handleLogout,
+          },
         );
       },
     );

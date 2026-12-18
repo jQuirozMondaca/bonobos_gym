@@ -18,6 +18,7 @@ void main() {
       Hive.openBox<String>('bonobos_workout_logs_box'),
       Hive.openBox<String>('bonobos_bookings_box'),
       Hive.openBox<String>('bonobos_booking_cancellations_box'),
+      Hive.openBox<String>('bonobos_holidays_box'),
     ]);
     storage = LocalStorageService();
   });

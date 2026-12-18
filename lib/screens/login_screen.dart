@@ -134,9 +134,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       // Logo oficial circular de Bonobos Gym
-                      const Center(
-                        child: BonobosLogoBadge(size: 136, showSubtitle: true),
-                      ),
+                      const Center(child: BonobosLogoBadge(size: 190)),
                       const SizedBox(height: 18),
 
                       Text(

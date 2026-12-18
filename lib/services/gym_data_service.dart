@@ -119,9 +119,14 @@ class GymDataService {
         .where('role', isEqualTo: 'student')
         .get();
 
-    return snapshot.docs
+    final students = snapshot.docs
         .map((d) => GymUserModel.fromMap(d.data(), fallbackUid: d.id))
         .toList();
+    students.sort(
+      (a, b) =>
+          a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()),
+    );
+    return students;
   }
 
   Future<List<GymBookingModel>> getBookingsForStudent(String studentUid) async {

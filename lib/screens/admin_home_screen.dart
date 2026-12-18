@@ -40,6 +40,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
 
   List<GymUserModel> _students = [];
   GymUserModel? _selectedStudent;
+  GymUserModel? _selectedMember;
   List<WorkoutProgressLogModel> _studentLogs = [];
   List<GymBookingModel> _dailyBookings = [];
   late DateTime _selectedBookingDate;
@@ -321,6 +322,113 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     );
   }
 
+  Widget _buildMembersTab() {
+    final member = _selectedMember;
+    if (member != null) {
+      final phoneNumber = member.phoneNumber?.trim();
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextButton.icon(
+            onPressed: () => setState(() => _selectedMember = null),
+            icon: const Icon(Icons.arrow_back),
+            label: const Text('VOLVER A SOCIOS'),
+            style: TextButton.styleFrom(alignment: Alignment.centerLeft),
+          ),
+          Text(
+            'PERFIL DEL SOCIO',
+            style: Theme.of(context).textTheme.headlineMedium,
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Column(
+                children: [
+                  _buildMemberDetail(
+                    Icons.person_outline,
+                    'Nombre',
+                    member.displayName,
+                  ),
+                  _buildMemberDetail(
+                    Icons.phone_outlined,
+                    'Teléfono',
+                    phoneNumber != null && phoneNumber.isNotEmpty
+                        ? phoneNumber
+                        : 'No informado',
+                  ),
+                  _buildMemberDetail(
+                    Icons.email_outlined,
+                    'Correo',
+                    member.email,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('SOCIOS', style: Theme.of(context).textTheme.headlineMedium),
+        const SizedBox(height: 12),
+        if (_loadError != null)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Text(
+                'No se pudieron cargar los socios: $_loadError',
+                style: const TextStyle(color: AppTheme.dangerRed),
+              ),
+            ),
+          )
+        else if (_students.isEmpty)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(14),
+              child: Text(
+                'Aún no hay socios registrados.',
+                style: TextStyle(color: AppTheme.textMuted),
+              ),
+            ),
+          )
+        else
+          ..._students.map(
+            (student) => Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                leading: const CircleAvatar(
+                  backgroundColor: AppTheme.backgroundBlack,
+                  child: Icon(Icons.person, color: AppTheme.acidLime),
+                ),
+                title: Text(
+                  student.displayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => setState(() => _selectedMember = student),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildMemberDetail(IconData icon, String label, String value) {
+    return ListTile(
+      leading: Icon(icon, color: AppTheme.acidLime),
+      title: Text(label, style: const TextStyle(color: AppTheme.textMuted)),
+      subtitle: SelectableText(
+        value,
+        style: const TextStyle(color: AppTheme.textWhite),
+      ),
+    );
+  }
+
   /// Asigna un nuevo ejercicio al alumno seleccionado en Firestore.
   Future<void> _assignExercise() async {
     final student = _selectedStudent;
@@ -435,7 +543,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                 padding: const EdgeInsets.all(16),
                 child: _buildDailyBookingsSection(),
               )
-            : SingleChildScrollView(
+            : _selectedAdminTab == 1
+            ? SingleChildScrollView(
                 padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -700,6 +809,10 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                       }),
                   ],
                 ),
+              )
+            : SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: _buildMembersTab(),
               ),
       ),
       bottomNavigationBar: BottomNavigationBar(
@@ -717,6 +830,10 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
           BottomNavigationBarItem(
             icon: Icon(Icons.fitness_center),
             label: 'Ejercicios',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.groups_outlined),
+            label: 'Socios',
           ),
         ],
       ),

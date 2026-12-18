@@ -1195,7 +1195,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
               ),
               const SizedBox(height: 4),
               Text(
-                'L-V 08:00–22:30 · S-D 09:00–14:00 · Bloques ~1:40h · Máx 15 cupos · Cancela hasta 3h antes.',
+                '· Cancela hasta 3 hrs antelación.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               const SizedBox(height: 12),

@@ -6,6 +6,7 @@ class GymUserModel {
   final String uid;
   final String email;
   final String displayName;
+  final String? phoneNumber;
   final String? photoUrl;
   final UserRole role;
   final String authProvider; // Ej: 'password', 'google'
@@ -15,6 +16,7 @@ class GymUserModel {
     required this.uid,
     required this.email,
     required this.displayName,
+    this.phoneNumber,
     this.photoUrl,
     this.role = UserRole.student,
     this.authProvider = 'password',
@@ -51,6 +53,7 @@ class GymUserModel {
       uid: (map['uid'] as String?) ?? fallbackUid ?? '',
       email: (map['email'] as String?) ?? '',
       displayName: (map['displayName'] as String?) ?? 'Alumno Bonobos',
+      phoneNumber: map['phoneNumber'] as String?,
       photoUrl: map['photoUrl'] as String?,
       role: _roleFromString(map['role'] as String?),
       authProvider: (map['authProvider'] as String?) ?? 'password',
@@ -64,6 +67,7 @@ class GymUserModel {
       'uid': uid,
       'email': email,
       'displayName': displayName,
+      'phoneNumber': phoneNumber,
       'photoUrl': photoUrl,
       'role': _roleToString(role),
       'authProvider': authProvider,
@@ -75,6 +79,7 @@ class GymUserModel {
     String? uid,
     String? email,
     String? displayName,
+    String? phoneNumber,
     String? photoUrl,
     UserRole? role,
     String? authProvider,
@@ -84,6 +89,7 @@ class GymUserModel {
       uid: uid ?? this.uid,
       email: email ?? this.email,
       displayName: displayName ?? this.displayName,
+      phoneNumber: phoneNumber ?? this.phoneNumber,
       photoUrl: photoUrl ?? this.photoUrl,
       role: role ?? this.role,
       authProvider: authProvider ?? this.authProvider,

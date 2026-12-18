@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -14,6 +15,7 @@ class AuthService {
   final FirebaseStorage? _storageOverride;
   final GoogleSignIn _googleSignIn = GoogleSignIn();
   final LocalStorageService _localStorage;
+  Completer<void>? _signUpCompletion;
 
   AuthService(
     this._localStorage, {
@@ -33,7 +35,10 @@ class AuthService {
 
   User? get currentFirebaseUser => _auth.currentUser;
 
-  Future<GymUserModel> loadUserProfile(User firebaseUser) {
+  Future<GymUserModel> loadUserProfile(User firebaseUser) async {
+    final signUpCompletion = _signUpCompletion;
+    if (signUpCompletion != null) await signUpCompletion.future;
+
     final providerId = firebaseUser.providerData
         .map((provider) => provider.providerId)
         .firstWhere(
@@ -47,28 +52,39 @@ class AuthService {
 
   Future<GymUserModel> signUpWithEmail({
     required String email,
+    required String phoneNumber,
     required String password,
     required String displayName,
   }) async {
-    final credential = await _auth.createUserWithEmailAndPassword(
-      email: email.trim(),
-      password: password,
-    );
+    final signUpCompletion = Completer<void>();
+    _signUpCompletion = signUpCompletion;
+    try {
+      final credential = await _auth.createUserWithEmailAndPassword(
+        email: email.trim(),
+        password: password,
+      );
 
-    final user = credential.user!;
-    await user.updateDisplayName(displayName.trim());
+      final user = credential.user!;
+      await user.updateDisplayName(displayName.trim());
 
-    final profile = GymUserModel(
-      uid: user.uid,
-      email: email.trim(),
-      displayName: displayName.trim(),
-      role: UserRole.student,
-      authProvider: 'password',
-      createdAt: DateTime.now(),
-    );
+      final profile = GymUserModel(
+        uid: user.uid,
+        email: email.trim(),
+        displayName: displayName.trim(),
+        phoneNumber: phoneNumber.trim(),
+        role: UserRole.student,
+        authProvider: 'password',
+        createdAt: DateTime.now(),
+      );
 
-    await _saveUserProfileEverywhere(profile);
-    return profile;
+      await _saveUserProfileEverywhere(profile);
+      return profile;
+    } finally {
+      if (identical(_signUpCompletion, signUpCompletion)) {
+        _signUpCompletion = null;
+      }
+      if (!signUpCompletion.isCompleted) signUpCompletion.complete();
+    }
   }
 
   Future<GymUserModel> signInWithEmail({
@@ -199,6 +215,16 @@ class AuthService {
         snapshot.data()!,
         fallbackUid: firebaseUser.uid,
       );
+      final authDisplayName = firebaseUser.displayName?.trim();
+      if (profile.displayName == 'Alumno Bonobos' &&
+          authDisplayName != null &&
+          authDisplayName.isNotEmpty) {
+        profile = profile.copyWith(displayName: authDisplayName);
+        await docRef.set({
+          'uid': firebaseUser.uid,
+          'displayName': authDisplayName,
+        }, SetOptions(merge: true));
+      }
       if ((profile.photoUrl == null || profile.photoUrl!.isEmpty) &&
           firebaseUser.photoURL != null &&
           firebaseUser.photoURL!.isNotEmpty) {

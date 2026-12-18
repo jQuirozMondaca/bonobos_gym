@@ -28,19 +28,24 @@ class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   final _nameController = TextEditingController();
   final _emailController = TextEditingController();
+  final _phoneController = TextEditingController();
   final _passwordController = TextEditingController();
+  final _confirmPasswordController = TextEditingController();
 
   // `false` = Iniciar sesión | `true` = Crear cuenta desde cero
   bool _isRegisterMode = false;
   bool _isSubmitting = false;
   bool _obscurePassword = true;
+  bool _obscureConfirmation = true;
   String? _errorMessage;
 
   @override
   void dispose() {
     _nameController.dispose();
     _emailController.dispose();
+    _phoneController.dispose();
     _passwordController.dispose();
+    _confirmPasswordController.dispose();
     super.dispose();
   }
 
@@ -58,6 +63,7 @@ class _LoginScreenState extends State<LoginScreen> {
       if (_isRegisterMode) {
         user = await widget.authService.signUpWithEmail(
           email: _emailController.text,
+          phoneNumber: _phoneController.text,
           password: _passwordController.text,
           displayName: _nameController.text,
         );
@@ -231,19 +237,51 @@ class _LoginScreenState extends State<LoginScreen> {
                               },
                             ),
                             const SizedBox(height: 14),
+                            if (_isRegisterMode) ...[
+                              TextFormField(
+                                controller: _phoneController,
+                                keyboardType: TextInputType.phone,
+                                textInputAction: TextInputAction.next,
+                                enabled: !_isSubmitting,
+                                decoration: const InputDecoration(
+                                  labelText: 'Teléfono',
+                                  prefixIcon: Icon(
+                                    Icons.phone_outlined,
+                                    color: AppTheme.acidLime,
+                                  ),
+                                ),
+                                validator: (value) {
+                                  if (!_isRegisterMode) return null;
+                                  if (value == null || value.trim().isEmpty) {
+                                    return 'Ingresa tu teléfono';
+                                  }
+                                  return null;
+                                },
+                              ),
+                              const SizedBox(height: 14),
+                            ],
 
                             TextFormField(
                               controller: _passwordController,
                               obscureText: _obscurePassword,
-                              textInputAction: TextInputAction.done,
+                              textInputAction: _isRegisterMode
+                                  ? TextInputAction.next
+                                  : TextInputAction.done,
                               enabled: !_isSubmitting,
-                              onFieldSubmitted: (_) => _submitEmailForm(),
+                              onFieldSubmitted: (_) {
+                                if (!_isRegisterMode) _submitEmailForm();
+                              },
                               decoration: InputDecoration(
                                 labelText: 'Contraseña',
                                 prefixIcon: const Icon(
                                   Icons.lock_outline,
                                   color: AppTheme.acidLime,
                                 ),
+                                helperText: _isRegisterMode
+                                    ? 'Mínimo 8 caracteres: letras y números, una mayúscula y un carácter especial.'
+                                    : null,
+                                helperMaxLines: 3,
+                                errorMaxLines: 3,
                                 suffixIcon: IconButton(
                                   icon: Icon(
                                     _obscurePassword
@@ -259,12 +297,70 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ),
                               ),
                               validator: (value) {
-                                if (value == null || value.length < 6) {
+                                if (value == null) {
+                                  return 'Ingresa tu contraseña';
+                                }
+                                if (_isRegisterMode) {
+                                  if (value.length < 8) {
+                                    return 'Mínimo 8 caracteres';
+                                  }
+                                  final strongPassword = RegExp(
+                                    r'^(?=.*[A-Za-z])(?=.*\d)(?=.*[A-Z])(?=.*[^A-Za-z0-9\s]).{8,}$',
+                                  );
+                                  if (!strongPassword.hasMatch(value)) {
+                                    return 'Usa letras, números, una mayúscula y un carácter especial';
+                                  }
+                                } else if (value.length < 6) {
                                   return 'Mínimo 6 caracteres';
                                 }
                                 return null;
                               },
                             ),
+                            if (_isRegisterMode) ...[
+                              const SizedBox(height: 14),
+                              TextFormField(
+                                controller: _confirmPasswordController,
+                                obscureText: _obscureConfirmation,
+                                textInputAction: TextInputAction.done,
+                                enabled: !_isSubmitting,
+                                onFieldSubmitted: (_) => _submitEmailForm(),
+                                decoration: InputDecoration(
+                                  labelText: 'Repite la contraseña',
+                                  prefixIcon: const Icon(
+                                    Icons.lock_outline,
+                                    color: AppTheme.acidLime,
+                                  ),
+                                  errorMaxLines: 2,
+                                  suffixIcon: IconButton(
+                                    key: const ValueKey(
+                                      'toggleConfirmationVisibility',
+                                    ),
+                                    icon: Icon(
+                                      _obscureConfirmation
+                                          ? Icons.visibility_off_outlined
+                                          : Icons.visibility_outlined,
+                                      color: AppTheme.textMuted,
+                                    ),
+                                    onPressed: () {
+                                      setState(() {
+                                        _obscureConfirmation =
+                                            !_obscureConfirmation;
+                                      });
+                                    },
+                                  ),
+                                ),
+                                validator: (value) {
+                                  if (!_isRegisterMode) return null;
+                                  if (value == null || value.isEmpty) {
+                                    return 'Repite tu contraseña';
+                                  }
+                                  if (value != _passwordController.text) {
+                                    return 'Las contraseñas no coinciden';
+                                  }
+                                  return null;
+                                },
+                              ),
+                            ],
 
                             if (_errorMessage != null) ...[
                               const SizedBox(height: 14),

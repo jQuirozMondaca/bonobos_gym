@@ -51,6 +51,7 @@ void main() {
       uid: 'student-1',
       email: 'student@example.com',
       displayName: 'Camila Alumna',
+      phoneNumber: '+56912345678',
     );
     final booking = GymBookingModel(
       id: 'student-1_slot_1',
@@ -102,5 +103,16 @@ void main() {
 
     expect(find.text('RESERVAS POR DÍA'), findsOneWidget);
     expect(find.text('ASIGNAR EJERCICIO'), findsNothing);
+
+    await tester.tap(find.text('Socios'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('SOCIOS'), findsOneWidget);
+    await tester.tap(find.text('Camila Alumna'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('PERFIL DEL SOCIO'), findsOneWidget);
+    expect(find.text('+56912345678'), findsOneWidget);
+    expect(find.text('student@example.com'), findsOneWidget);
   });
 }

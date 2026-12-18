@@ -38,9 +38,8 @@ class RestTimerNotificationService {
   Future<void> _ensureInitialized() => _initialization ??= _initialize();
 
   Future<RestTimerNotificationStatus> requestPermissions() async {
-    await _ensureInitialized();
-
     if (kIsWeb) return RestTimerNotificationStatus.unsupported;
+    await _ensureInitialized();
 
     if (defaultTargetPlatform == TargetPlatform.android) {
       final android = _plugin
@@ -84,6 +83,11 @@ class RestTimerNotificationService {
   }
 
   Future<void> schedule(DateTime fireAt) async {
+    if (kIsWeb) {
+      throw UnsupportedError(
+        'Los navegadores no permiten programar notificaciones futuras.',
+      );
+    }
     await _ensureInitialized();
     await _plugin.zonedSchedule(
       id: _notificationId,
@@ -112,6 +116,7 @@ class RestTimerNotificationService {
   }
 
   Future<void> cancel() async {
+    if (kIsWeb) return;
     if (_initialization == null) return;
     await _ensureInitialized();
     await _plugin.cancel(id: _notificationId);

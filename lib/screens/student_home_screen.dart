@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -590,8 +591,10 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
         _isTimerRunning = false;
       });
     }
-    HapticFeedback.heavyImpact();
-    SystemSound.play(SystemSoundType.alert);
+    if (!kIsWeb) {
+      HapticFeedback.heavyImpact();
+      SystemSound.play(SystemSoundType.alert);
+    }
     try {
       await _alarmPlayer.playAlarm(
         assetPath: 'sounds/gorila.mp3',

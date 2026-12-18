@@ -25,6 +25,19 @@ opciones y los identificadores de aplicación correspondan al proyecto y a cada
 plataforma que vayas a publicar. Las reglas están versionadas en
 `firestore.rules` y `storage.rules`, y referenciadas desde `firebase.json`.
 
+## Publicación web en Netlify
+
+El archivo `netlify.toml` configura el comando de compilación y publica
+`build/web`. El script `tool/netlify_build.sh` instala Flutter 3.50.0 si no está
+en la caché del entorno, restaura las dependencias desde `pubspec.lock` y crea
+la versión web de producción.
+
+Antes de habilitar el inicio de sesión, activa Google como proveedor en Firebase
+Authentication y agrega el dominio exacto asignado por Netlify (por ejemplo,
+`bonobos-gym.netlify.app`) y cualquier dominio propio a los dominios
+autorizados. La publicación de Netlify es solo para la web; Android e iOS se
+compilan y distribuyen por separado.
+
 Para desplegarlas explícitamente al proyecto configurado:
 
 ```powershell

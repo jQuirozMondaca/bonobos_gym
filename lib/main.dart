@@ -14,7 +14,7 @@ import 'services/gym_data_service.dart';
 import 'services/local_storage_service.dart';
 import 'services/rest_timer_notification_service.dart';
 
-/// Punto de entrada principal de la aplicación móvil Bonobos Gym (iOS y Android).
+/// Punto de entrada principal de Bonobos Gym para web, iOS y Android.
 Future<void> main() async {
   // Asegura que los bindings del motor Flutter estén listos antes de inicializar servicios.
   WidgetsFlutterBinding.ensureInitialized();

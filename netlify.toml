@@ -1,0 +1,11 @@
+[build]
+  command = "bash tool/netlify_build.sh"
+  publish = "build/web"
+
+[build.environment]
+  FLUTTER_VERSION = "3.50.0"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

@@ -1,12 +1,15 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:google_sign_in/google_sign_in.dart';
 
 import '../core/validation/password_policy.dart';
+import '../firebase_options.dart';
 import '../models/user_model.dart';
 import 'local_storage_service.dart';
 
@@ -14,7 +17,11 @@ class AuthService {
   final FirebaseAuth? _authOverride;
   final FirebaseFirestore? _firestoreOverride;
   final FirebaseStorage? _storageOverride;
-  final GoogleSignIn _googleSignIn = GoogleSignIn();
+  late final GoogleSignIn _googleSignIn = GoogleSignIn(
+    clientId: defaultTargetPlatform == TargetPlatform.iOS
+        ? DefaultFirebaseOptions.ios.iosClientId
+        : null,
+  );
   final LocalStorageService _localStorage;
   Completer<void>? _signUpCompletion;
 
@@ -107,22 +114,22 @@ class AuthService {
   }
 
   Future<GymUserModel> signInWithGoogle() async {
-    final GoogleSignInAccount? googleUser = await _googleSignIn.signIn();
-    if (googleUser == null) {
-      throw Exception('Inicio de sesión con Google cancelado.');
+    late final UserCredential userCredential;
+    if (kIsWeb) {
+      userCredential = await _auth.signInWithPopup(GoogleAuthProvider());
+    } else {
+      final googleUser = await _googleSignIn.signIn();
+      if (googleUser == null) {
+        throw Exception('Inicio de sesión con Google cancelado.');
+      }
+
+      final googleAuth = await googleUser.authentication;
+      final credential = GoogleAuthProvider.credential(
+        accessToken: googleAuth.accessToken,
+        idToken: googleAuth.idToken,
+      );
+      userCredential = await _auth.signInWithCredential(credential);
     }
-
-    final GoogleSignInAuthentication googleAuth =
-        await googleUser.authentication;
-
-    final OAuthCredential credential = GoogleAuthProvider.credential(
-      accessToken: googleAuth.accessToken,
-      idToken: googleAuth.idToken,
-    );
-
-    final UserCredential userCredential = await _auth.signInWithCredential(
-      credential,
-    );
 
     return _loadOrCreateProfile(
       firebaseUser: userCredential.user!,
@@ -268,6 +275,11 @@ class AuthService {
       (info) => info.providerId == 'google.com',
     );
     if (hasGoogleProvider) {
+      if (kIsWeb) {
+        await user.reauthenticateWithPopup(GoogleAuthProvider());
+        return;
+      }
+
       final googleUser = await _googleSignIn.signIn();
       if (googleUser == null) {
         throw FirebaseAuthException(
@@ -296,16 +308,22 @@ class AuthService {
     );
   }
 
-  Future<String> updateProfilePhoto(File imageFile) async {
+  Future<String> updateProfilePhoto(
+    Uint8List imageBytes, {
+    String contentType = 'image/jpeg',
+  }) async {
     final user = _auth.currentUser;
     if (user == null) {
       throw Exception('Usuario no autenticado.');
     }
+    if (imageBytes.isEmpty || !contentType.startsWith('image/')) {
+      throw ArgumentError('La imagen de perfil no es válida.');
+    }
 
     final ref = _storage.ref().child('profile_photos').child('${user.uid}.jpg');
-    final metadata = SettableMetadata(contentType: 'image/jpeg');
+    final metadata = SettableMetadata(contentType: contentType);
 
-    final uploadTask = ref.putFile(imageFile, metadata);
+    final uploadTask = ref.putData(imageBytes, metadata);
     final snapshot = await uploadTask;
     if (snapshot.state != TaskState.success) {
       throw Exception('No se pudo completar la subida de la imagen.');
@@ -336,7 +354,7 @@ class AuthService {
   }
 
   Future<void> signOut() async {
-    await _googleSignIn.signOut();
+    if (!kIsWeb) await _googleSignIn.signOut();
     await _auth.signOut();
     await _localStorage.saveCurrentUser(null);
   }

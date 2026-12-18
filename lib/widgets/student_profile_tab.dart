@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
@@ -35,7 +35,7 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
   final ImagePicker _picker = ImagePicker();
   late GymUserModel _profile;
   String? _photoUrl;
-  File? _localPhotoFile;
+  Uint8List? _localPhotoBytes;
   bool _uploadingPhoto = false;
 
   @override
@@ -58,13 +58,16 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
       );
       if (picked == null) return;
 
-      final file = File(picked.path);
+      final imageBytes = await picked.readAsBytes();
       setState(() {
-        _localPhotoFile = file;
+        _localPhotoBytes = imageBytes;
         _uploadingPhoto = true;
       });
 
-      final url = await widget.authService.updateProfilePhoto(file);
+      final url = await widget.authService.updateProfilePhoto(
+        imageBytes,
+        contentType: picked.mimeType ?? 'image/jpeg',
+      );
       if (!mounted) return;
       setState(() {
         _photoUrl = url;
@@ -488,8 +491,8 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
     final birthDate = _profile.birthDate;
     final age = _profile.age;
     ImageProvider? avatarImage;
-    if (_localPhotoFile != null) {
-      avatarImage = FileImage(_localPhotoFile!);
+    if (_localPhotoBytes != null) {
+      avatarImage = MemoryImage(_localPhotoBytes!);
     } else if (_photoUrl != null && _photoUrl!.isNotEmpty) {
       avatarImage = NetworkImage(_photoUrl!);
     }

@@ -75,7 +75,6 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
   // --- Estado de Horarios y Reservas ---
   String? _bookingError;
   late List<DateTime> _weekDays;
-  int _selectedDayIndex = 0;
   // Conteos agregados por bloque; los datos personales se limitan a mis reservas.
   final Map<String, int> _slotBookingCounts = {};
   final Set<String> _myBookedSlotIds = {};
@@ -121,6 +120,38 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     _weekDays = List.generate(7, (i) => today.add(Duration(days: i)));
+  }
+
+  DateTime get _selectedBookingDay => _weekDays.first;
+
+  String _formatSelectedBookingDate(DateTime date) {
+    final dateText =
+        '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
+    return '${GymSchedule.formatDayWithDate(date)} · $dateText';
+  }
+
+  void _changeBookingDate(DateTime date) {
+    final selectedDate = DateTime(date.year, date.month, date.day);
+    setState(() {
+      _weekDays = List.generate(
+        7,
+        (index) => selectedDate.add(Duration(days: index)),
+      );
+    });
+    unawaited(_loadHolidays());
+    unawaited(_loadBookings());
+  }
+
+  Future<void> _pickBookingDate() async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final pickedDate = await showDatePicker(
+      context: context,
+      initialDate: _selectedBookingDay,
+      firstDate: today,
+      lastDate: DateTime(2100),
+    );
+    if (pickedDate != null) _changeBookingDate(pickedDate);
   }
 
   Future<void> _loadHolidays() async {
@@ -770,12 +801,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
           ),
         ],
       ),
-      body: Stack(
-        children: [
-          const GorillaWatermarkBackground(opacity: 0.06),
-          SafeArea(child: pages[_currentTabIndex]),
-        ],
-      ),
+      body: SafeArea(child: pages[_currentTabIndex]),
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: _currentTabIndex,
         backgroundColor: AppTheme.surfaceDark,
@@ -791,7 +817,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
           BottomNavigationBarItem(icon: Icon(Icons.timer), label: 'Descanso'),
           BottomNavigationBarItem(
             icon: Icon(Icons.calendar_month),
-            label: 'Horarios',
+            label: 'Reservas',
           ),
           BottomNavigationBarItem(icon: Icon(Icons.person), label: 'Perfil'),
         ],
@@ -1147,9 +1173,9 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
     );
   }
 
-  /// Pestaña 3: Selección de horarios por día con fecha, aforo 15 y regla 3h.
+  /// Pestaña 3: Selección de reservas por día, aforo 15 y regla 3h.
   Widget _buildScheduleTab() {
-    final selectedDay = _weekDays[_selectedDayIndex];
+    final selectedDay = _selectedBookingDay;
     final holidayName = _holidayNameFor(selectedDay);
     final slots = holidayName == null
         ? GymSchedule.getSlotsForDate(selectedDay)
@@ -1164,13 +1190,52 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'HORARIOS',
+                'RESERVAS',
                 style: Theme.of(context).textTheme.headlineMedium,
               ),
               const SizedBox(height: 4),
               Text(
                 'L-V 08:00–22:30 · S-D 09:00–14:00 · Bloques ~1:40h · Máx 15 cupos · Cancela hasta 3h antes.',
                 style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  IconButton(
+                    tooltip: 'Día anterior',
+                    onPressed:
+                        selectedDay.isAfter(
+                          DateTime(
+                            DateTime.now().year,
+                            DateTime.now().month,
+                            DateTime.now().day,
+                          ),
+                        )
+                        ? () => _changeBookingDate(
+                            selectedDay.subtract(const Duration(days: 1)),
+                          )
+                        : null,
+                    icon: const Icon(Icons.chevron_left),
+                  ),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _pickBookingDate,
+                      icon: const Icon(Icons.calendar_month),
+                      label: Text(
+                        _formatSelectedBookingDate(selectedDay),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Día siguiente',
+                    onPressed: () => _changeBookingDate(
+                      selectedDay.add(const Duration(days: 1)),
+                    ),
+                    icon: const Icon(Icons.chevron_right),
+                  ),
+                ],
               ),
             ],
           ),
@@ -1183,77 +1248,6 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
               style: const TextStyle(color: AppTheme.warningAmber),
             ),
           ),
-
-        // Selector horizontal de días con formato "Lun 26"
-        SizedBox(
-          height: 62,
-          child: ListView.separated(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            scrollDirection: Axis.horizontal,
-            itemCount: _weekDays.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (context, idx) {
-              final day = _weekDays[idx];
-              final isSelected = idx == _selectedDayIndex;
-              final name = _holidayNameFor(day);
-              final isHoliday = name != null;
-              return Tooltip(
-                message: name ?? GymSchedule.formatDayWithDate(day),
-                child: GestureDetector(
-                  onTap: () => setState(() => _selectedDayIndex = idx),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: isHoliday
-                          ? AppTheme.dangerRed
-                          : isSelected
-                          ? AppTheme.acidLime
-                          : AppTheme.surfaceDark,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: isSelected && isHoliday
-                            ? AppTheme.textWhite
-                            : isSelected
-                            ? AppTheme.acidLime
-                            : isHoliday
-                            ? AppTheme.dangerRed
-                            : AppTheme.borderDark,
-                        width: isSelected && isHoliday ? 2 : 1,
-                      ),
-                    ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          GymSchedule.formatDayWithDate(day),
-                          style: TextStyle(
-                            color: isHoliday
-                                ? AppTheme.textWhite
-                                : isSelected
-                                ? AppTheme.backgroundBlack
-                                : AppTheme.textWhite,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        if (isHoliday)
-                          const Text(
-                            'FERIADO',
-                            style: TextStyle(
-                              color: AppTheme.textWhite,
-                              fontSize: 9,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-
         const SizedBox(height: 12),
 
         // Lista de bloques del día seleccionado

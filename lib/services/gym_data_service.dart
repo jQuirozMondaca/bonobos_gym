@@ -160,6 +160,39 @@ class GymDataService {
     }
   }
 
+  Future<List<GymBookingModel>> getBookingsForDate(DateTime date) async {
+    final startDate = _bookingDateKey(date);
+    final endDate = _bookingDateKey(date.add(const Duration(days: 1)));
+    final localBookings = _localStorage.getBookings().where(
+      (booking) =>
+          booking.bookingDate.year == date.year &&
+          booking.bookingDate.month == date.month &&
+          booking.bookingDate.day == date.day &&
+          !booking.isSynced,
+    );
+
+    final snapshot = await _firestore
+        .collection('bookings')
+        .where('bookingDate', isGreaterThanOrEqualTo: startDate)
+        .where('bookingDate', isLessThan: endDate)
+        .get();
+
+    final bookingsById = <String, GymBookingModel>{
+      for (final document in snapshot.docs)
+        document.id: GymBookingModel.fromMap(
+          document.data(),
+          fallbackId: document.id,
+        ),
+      for (final booking in localBookings) booking.id: booking,
+    };
+    final bookings = bookingsById.values.toList()
+      ..sort((a, b) => a.slotStartDateTime.compareTo(b.slotStartDateTime));
+    return bookings;
+  }
+
+  String _bookingDateKey(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+
   Future<Map<String, int>> getBookingCountsForSlots(
     List<String> slotIds,
   ) async {

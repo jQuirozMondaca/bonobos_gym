@@ -116,7 +116,9 @@ class AuthService {
   Future<GymUserModel> signInWithGoogle() async {
     late final UserCredential userCredential;
     if (kIsWeb) {
-      userCredential = await _auth.signInWithPopup(GoogleAuthProvider());
+      final provider = GoogleAuthProvider()
+        ..setCustomParameters({'prompt': 'select_account'});
+      userCredential = await _auth.signInWithPopup(provider);
     } else {
       final googleUser = await _googleSignIn.signIn();
       if (googleUser == null) {

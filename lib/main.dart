@@ -73,6 +73,9 @@ class BonobosGymApp extends StatelessWidget {
       title: 'Bonobos Gym',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.darkTheme,
+      locale: const Locale('es', '419'),
+      supportedLocales: const [Locale('es', '419')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       home: _buildRootScreen(),
     );
   }

@@ -55,7 +55,9 @@ contratado. Solo puede eliminar socios sin reservas ni registros de
 entrenamiento; se conserva cualquier otro historial. La eliminación retira la
 ficha de Firestore y crea una marca que impide que la app vuelva a crearla, pero
 no elimina la cuenta de Firebase Authentication; eso requiere una función de
-servidor confiable.
+servidor confiable. Esta protección depende de desplegar las reglas de Firestore
+actualizadas; el inicio de sesión no consulta directamente la colección de marcas,
+para seguir siendo compatible mientras las reglas remotas se actualizan.
 
 Las reservas usan la colección `bookings` y la colección auxiliar
 `booking_slot_counts`. Al abrir el panel de administración se migran una sola

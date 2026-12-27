@@ -133,9 +133,19 @@ class BonobosGymApp extends StatelessWidget {
                 body: Center(
                   child: Padding(
                     padding: const EdgeInsets.all(24),
-                    child: Text(
-                      'No se pudo cargar el perfil: ${profileSnapshot.error}',
-                      textAlign: TextAlign.center,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'No se pudo cargar el perfil: ${profileSnapshot.error}',
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 20),
+                        OutlinedButton(
+                          onPressed: authService.signOut,
+                          child: const Text('Cerrar sesión'),
+                        ),
+                      ],
                     ),
                   ),
                 ),

@@ -5,7 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart'
-    show defaultTargetPlatform, kIsWeb, TargetPlatform;
+    show debugPrint, defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:google_sign_in/google_sign_in.dart';
 
 import '../core/validation/password_policy.dart';
@@ -24,6 +24,8 @@ class AuthService {
   );
   final LocalStorageService _localStorage;
   Completer<void>? _signUpCompletion;
+  Future<GymUserModel>? _pendingProfileLoad;
+  String? _pendingProfileUid;
 
   AuthService(
     this._localStorage, {
@@ -361,7 +363,33 @@ class AuthService {
     await _localStorage.saveCurrentUser(null);
   }
 
+  /// Evita que el login y el escuchador de sesión carguen o creen el mismo
+  /// perfil en paralelo: la segunda escritura llegaría sobre un documento ya
+  /// creado y las reglas de Firestore la rechazarían.
   Future<GymUserModel> _loadOrCreateProfile({
+    required User firebaseUser,
+    required String provider,
+  }) {
+    final pending = _pendingProfileLoad;
+    if (pending != null && _pendingProfileUid == firebaseUser.uid) {
+      return pending;
+    }
+
+    final load = _fetchOrCreateProfile(
+      firebaseUser: firebaseUser,
+      provider: provider,
+    );
+    _pendingProfileLoad = load;
+    _pendingProfileUid = firebaseUser.uid;
+    return load.whenComplete(() {
+      if (identical(_pendingProfileLoad, load)) {
+        _pendingProfileLoad = null;
+        _pendingProfileUid = null;
+      }
+    });
+  }
+
+  Future<GymUserModel> _fetchOrCreateProfile({
     required User firebaseUser,
     required String provider,
   }) async {
@@ -379,20 +407,20 @@ class AuthService {
           authEmail.isNotEmpty &&
           profile.email != authEmail) {
         profile = profile.copyWith(email: authEmail);
-        await docRef.set({
+        await _syncProfileField(docRef, {
           'uid': firebaseUser.uid,
           'email': authEmail,
-        }, SetOptions(merge: true));
+        });
       }
       final authDisplayName = firebaseUser.displayName?.trim();
       if (profile.displayName == 'Alumno Bonobos' &&
           authDisplayName != null &&
           authDisplayName.isNotEmpty) {
         profile = profile.copyWith(displayName: authDisplayName);
-        await docRef.set({
+        await _syncProfileField(docRef, {
           'uid': firebaseUser.uid,
           'displayName': authDisplayName,
-        }, SetOptions(merge: true));
+        });
       }
       if ((profile.photoUrl == null || profile.photoUrl!.isEmpty) &&
           firebaseUser.photoURL != null &&
@@ -409,11 +437,35 @@ class AuthService {
         authProvider: provider,
         createdAt: DateTime.now(),
       );
-      await docRef.set(profile.toMap(), SetOptions(merge: true));
+      try {
+        await docRef.set(profile.toMap(), SetOptions(merge: true));
+      } on FirebaseException catch (error) {
+        // Si otra pestaña o dispositivo creó el perfil justo antes, la
+        // escritura cuenta como actualización y las reglas la rechazan.
+        // En ese caso se usa el perfil que ya quedó guardado.
+        if (error.code != 'permission-denied') rethrow;
+        final existing = await docRef.get();
+        final data = existing.data();
+        if (!existing.exists || data == null) rethrow;
+        profile = GymUserModel.fromMap(data, fallbackUid: firebaseUser.uid);
+      }
     }
 
     await _localStorage.saveCurrentUser(profile);
     return profile;
+  }
+
+  /// Sincroniza datos informativos (correo o nombre) con Firestore sin
+  /// impedir el ingreso si la escritura falla.
+  Future<void> _syncProfileField(
+    DocumentReference<Map<String, dynamic>> docRef,
+    Map<String, dynamic> data,
+  ) async {
+    try {
+      await docRef.set(data, SetOptions(merge: true));
+    } on FirebaseException catch (error) {
+      debugPrint('No se pudo sincronizar el perfil: ${error.code}');
+    }
   }
 
   Future<void> _saveUserProfileEverywhere(GymUserModel profile) async {

@@ -31,7 +31,8 @@ class GymDataService {
 
       await _localStorage.saveWorkoutLog(syncedLog);
       return syncedLog;
-    } catch (_) {
+    } on FirebaseException catch (error) {
+      if (!_isNetworkError(error)) rethrow;
       return updatedLog;
     }
   }
@@ -49,8 +50,9 @@ class GymDataService {
             .set(synced.toMap(), SetOptions(merge: true));
         await _localStorage.saveWorkoutLog(synced);
         syncedCount++;
-      } catch (_) {
-        break;
+      } on FirebaseException catch (error) {
+        if (_isNetworkError(error)) break;
+        rethrow;
       }
     }
     return syncedCount;
@@ -68,6 +70,37 @@ class GymDataService {
     final merged = [...existing.where((e) => e.id != exercise.id), exercise];
     await _localStorage.saveAssignedExercises(merged);
   }
+
+  Stream<List<AssignedExerciseModel>> watchExercisesForStudent(
+    String studentUid,
+  ) {
+    return _firestore
+        .collection('assigned_exercises')
+        .where('studentUid', isEqualTo: studentUid)
+        .snapshots()
+        .map(
+          (snapshot) => snapshot.docs
+              .map(
+                (document) => AssignedExerciseModel.fromMap(
+                  document.data(),
+                  fallbackId: document.id,
+                ),
+              )
+              .toList(),
+        );
+  }
+
+  Future<void> saveWorkoutDraft(WorkoutProgressLogModel log) =>
+      _localStorage.saveWorkoutLog(log.copyWith(isSynced: false));
+
+  Future<void> cacheAssignedExercises(List<AssignedExerciseModel> exercises) =>
+      _localStorage.saveAssignedExercises(exercises);
+
+  Future<void> saveWorkoutSession(WorkoutSessionModel session) =>
+      _localStorage.saveWorkoutSession(session);
+
+  WorkoutSessionModel? getWorkoutSession(String studentUid, DateTime date) =>
+      _localStorage.getWorkoutSession(studentUid, date);
 
   Future<List<AssignedExerciseModel>> getExercisesForStudent(
     String studentUid,
@@ -87,7 +120,8 @@ class GymDataService {
         return items;
       }
       return _localStorage.getAssignedExercises(studentUid: studentUid);
-    } catch (_) {
+    } on FirebaseException catch (error) {
+      if (!_isNetworkError(error)) rethrow;
       return _localStorage.getAssignedExercises(studentUid: studentUid);
     }
   }
@@ -106,9 +140,19 @@ class GymDataService {
             (d) => WorkoutProgressLogModel.fromMap(d.data(), fallbackId: d.id),
           )
           .toList();
-      logs.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-      return logs;
-    } catch (_) {
+      final merged = <String, WorkoutProgressLogModel>{
+        for (final log in logs) log.id: log.copyWith(isSynced: true),
+        for (final log
+            in _localStorage
+                .getWorkoutLogs(studentUid: studentUid)
+                .where((log) => !log.isSynced))
+          log.id: log,
+      };
+      final result = merged.values.toList()
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      return result;
+    } on FirebaseException catch (error) {
+      if (!_isNetworkError(error)) rethrow;
       return _localStorage.getWorkoutLogs(studentUid: studentUid);
     }
   }
@@ -127,6 +171,59 @@ class GymDataService {
           a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()),
     );
     return students;
+  }
+
+  Future<void> updateStudentMembershipPlan({
+    required String studentUid,
+    required String? membershipPlan,
+  }) async {
+    final normalizedPlan = membershipPlan?.trim();
+    await _firestore.collection('users').doc(studentUid).update({
+      'membershipPlan': normalizedPlan == null || normalizedPlan.isEmpty
+          ? null
+          : normalizedPlan,
+    });
+  }
+
+  Future<void> deleteInactiveStudent(String studentUid) async {
+    final userRef = _firestore.collection('users').doc(studentUid);
+    final userSnapshot = await userRef.get(
+      const GetOptions(source: Source.server),
+    );
+    if (!userSnapshot.exists || userSnapshot.data()?['role'] != 'student') {
+      throw StateError('El socio no existe o no es una cuenta de alumno.');
+    }
+
+    final deletedUserRef = _firestore
+        .collection('deleted_users')
+        .doc(studentUid);
+    await deletedUserRef.set({'deletedAt': FieldValue.serverTimestamp()});
+
+    try {
+      final bookings = await _firestore
+          .collection('bookings')
+          .where('studentUid', isEqualTo: studentUid)
+          .limit(1)
+          .get(const GetOptions(source: Source.server));
+      final workoutLogs = await _firestore
+          .collection('workout_logs')
+          .where('studentUid', isEqualTo: studentUid)
+          .limit(1)
+          .get(const GetOptions(source: Source.server));
+      if (bookings.docs.isNotEmpty || workoutLogs.docs.isNotEmpty) {
+        await deletedUserRef.delete();
+        throw const MemberHasActivityException();
+      }
+
+      await userRef.delete();
+    } on MemberHasActivityException {
+      rethrow;
+    } catch (error) {
+      throw StateError(
+        'No se pudo finalizar el borrado; la ficha quedó bloqueada preventivamente. '
+        'Reintenta cuando haya conexión. Detalle: $error',
+      );
+    }
   }
 
   Future<List<GymBookingModel>> getBookingsForStudent(String studentUid) async {
@@ -168,31 +265,87 @@ class GymDataService {
   Future<List<GymBookingModel>> getBookingsForDate(DateTime date) async {
     final startDate = _bookingDateKey(date);
     final endDate = _bookingDateKey(date.add(const Duration(days: 1)));
-    final localBookings = _localStorage.getBookings().where(
-      (booking) =>
-          booking.bookingDate.year == date.year &&
+    final localBookings = _localStorage.getBookings().where((booking) {
+      return booking.bookingDate.year == date.year &&
           booking.bookingDate.month == date.month &&
-          booking.bookingDate.day == date.day &&
-          !booking.isSynced,
-    );
+          booking.bookingDate.day == date.day;
+    });
+    final cancelledIds = _localStorage
+        .getPendingBookingCancellations()
+        .keys
+        .toSet();
 
-    final snapshot = await _firestore
-        .collection('bookings')
-        .where('bookingDate', isGreaterThanOrEqualTo: startDate)
-        .where('bookingDate', isLessThan: endDate)
-        .get();
+    late final Map<String, GymBookingModel> bookingsById;
+    try {
+      final snapshot = await _firestore
+          .collection('bookings')
+          .where('bookingDate', isGreaterThanOrEqualTo: startDate)
+          .where('bookingDate', isLessThan: endDate)
+          .get();
+      final remoteBookings = snapshot.docs
+          .map(
+            (document) => GymBookingModel.fromMap(
+              document.data(),
+              fallbackId: document.id,
+            ),
+          )
+          .toList();
+      for (final booking in remoteBookings) {
+        await _localStorage.saveBooking(booking.copyWith(isSynced: true));
+      }
 
-    final bookingsById = <String, GymBookingModel>{
-      for (final document in snapshot.docs)
-        document.id: GymBookingModel.fromMap(
-          document.data(),
-          fallbackId: document.id,
-        ),
-      for (final booking in localBookings) booking.id: booking,
-    };
+      bookingsById = {
+        for (final booking in remoteBookings)
+          if (!cancelledIds.contains(booking.id)) booking.id: booking,
+        for (final booking in localBookings)
+          if (!booking.isSynced && !cancelledIds.contains(booking.id))
+            booking.id: booking,
+      };
+    } on FirebaseException catch (error) {
+      if (!_isNetworkError(error)) rethrow;
+      bookingsById = {
+        for (final booking in localBookings)
+          if (!cancelledIds.contains(booking.id)) booking.id: booking,
+      };
+    }
     final bookings = bookingsById.values.toList()
       ..sort((a, b) => a.slotStartDateTime.compareTo(b.slotStartDateTime));
     return bookings;
+  }
+
+  Future<Set<String>> getSuspendedClassesForDate(DateTime date) async {
+    final dateKey = GymSchedule.dateKey(date);
+    final snapshot = await _firestore
+        .collection('suspended_classes')
+        .where('dateKey', isEqualTo: dateKey)
+        .get();
+    return {
+      for (final document in snapshot.docs)
+        (document.data()['slotId'] as String?)?.isNotEmpty == true
+            ? document.id
+            : dateKey,
+    };
+  }
+
+  Future<void> setClassSuspended({
+    required DateTime date,
+    String? slotId,
+    required bool suspended,
+  }) async {
+    final dateKey = GymSchedule.dateKey(date);
+    final documentId = slotId ?? dateKey;
+    final reference = _firestore
+        .collection('suspended_classes')
+        .doc(documentId);
+    if (suspended) {
+      await reference.set({
+        'dateKey': dateKey,
+        'slotId': slotId ?? '',
+        'suspendedAt': FieldValue.serverTimestamp(),
+      });
+    } else {
+      await reference.delete();
+    }
   }
 
   String _bookingDateKey(DateTime date) =>
@@ -322,6 +475,9 @@ class GymDataService {
       } on BookingCapacityExceededException {
         await _localStorage.deleteBooking(booking.id);
         rethrow;
+      } on SlotSuspendedException {
+        await _localStorage.deleteBooking(booking.id);
+        rethrow;
       }
     }
     return syncedCount;
@@ -355,8 +511,19 @@ class GymDataService {
     return _firestore.runTransaction((transaction) async {
       final bookingSnapshot = await transaction.get(bookingRef);
       final countSnapshot = await transaction.get(slotRef);
+      final dateKey = GymSchedule.dateKey(booking.bookingDate);
+      final slotSuspension = await transaction.get(
+        _firestore.collection('suspended_classes').doc(booking.slotId),
+      );
+      final dateSuspension = await transaction.get(
+        _firestore.collection('suspended_classes').doc(dateKey),
+      );
       final savedCount =
           (countSnapshot.data()?['reservedCount'] as num?)?.toInt() ?? 0;
+
+      if (slotSuspension.exists || dateSuspension.exists) {
+        throw const SlotSuspendedException();
+      }
 
       if (bookingSnapshot.exists) {
         if (!countSnapshot.exists) {
@@ -445,4 +612,19 @@ class BookingCountsNotInitializedException implements Exception {
   @override
   String toString() =>
       'Abre la sección de administración para inicializar los conteos de reservas.';
+}
+
+class SlotSuspendedException implements Exception {
+  const SlotSuspendedException();
+
+  @override
+  String toString() => 'Este bloque está suspendido por administración.';
+}
+
+class MemberHasActivityException implements Exception {
+  const MemberHasActivityException();
+
+  @override
+  String toString() =>
+      'No se puede eliminar al socio porque tiene reservas o registros de entrenamiento.';
 }

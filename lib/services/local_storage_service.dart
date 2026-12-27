@@ -13,6 +13,7 @@ class LocalStorageService {
   static const String _userBoxName = 'bonobos_user_box';
   static const String _exercisesBoxName = 'bonobos_exercises_box';
   static const String _logsBoxName = 'bonobos_workout_logs_box';
+  static const String _sessionsBoxName = 'bonobos_workout_sessions_box';
   static const String _bookingsBoxName = 'bonobos_bookings_box';
   static const String _bookingCancellationsBoxName =
       'bonobos_booking_cancellations_box';
@@ -27,6 +28,7 @@ class LocalStorageService {
       Hive.openBox<String>(_userBoxName),
       Hive.openBox<String>(_exercisesBoxName),
       Hive.openBox<String>(_logsBoxName),
+      Hive.openBox<String>(_sessionsBoxName),
       Hive.openBox<String>(_bookingsBoxName),
       Hive.openBox<String>(_bookingCancellationsBoxName),
       Hive.openBox<String>(_holidaysBoxName),
@@ -141,6 +143,24 @@ class LocalStorageService {
   List<WorkoutProgressLogModel> getUnsyncedWorkoutLogs() {
     return getWorkoutLogs().where((log) => !log.isSynced).toList();
   }
+
+  Future<void> saveWorkoutSession(WorkoutSessionModel session) async {
+    final box = Hive.box<String>(_sessionsBoxName);
+    await box.put(
+      _workoutSessionKey(session.studentUid, session.date),
+      jsonEncode(session.toMap()),
+    );
+  }
+
+  WorkoutSessionModel? getWorkoutSession(String studentUid, DateTime date) {
+    final raw = Hive.box<String>(_sessionsBoxName)
+        .get(_workoutSessionKey(studentUid, date));
+    if (raw == null) return null;
+    return WorkoutSessionModel.fromMap(jsonDecode(raw) as Map<String, dynamic>);
+  }
+
+  String _workoutSessionKey(String studentUid, DateTime date) =>
+      '${studentUid}_${_formatDateKey(date)}';
 
   // ---------------------------------------------------------------------------
   // RESERVAS DE HORARIOS

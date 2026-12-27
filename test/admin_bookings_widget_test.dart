@@ -1,6 +1,7 @@
 import 'package:bonobos_gym/models/booking_model.dart';
 import 'package:bonobos_gym/models/user_model.dart';
 import 'package:bonobos_gym/models/workout_models.dart';
+import 'package:bonobos_gym/core/constants/gym_schedule.dart';
 import 'package:bonobos_gym/screens/admin_home_screen.dart';
 import 'package:bonobos_gym/services/auth_service.dart';
 import 'package:bonobos_gym/services/gym_data_service.dart';
@@ -11,11 +12,16 @@ import 'package:material_ui/material_ui.dart';
 class _AdminGymDataService extends GymDataService {
   final List<GymUserModel> students;
   final List<GymBookingModel> bookings;
+  final bool rejectMemberDeletion;
+  String? savedMembershipPlan;
+  String? deletedStudentUid;
+  final Set<String> suspendedClassIds = {};
 
   _AdminGymDataService(
     super.localStorage, {
     required this.students,
     required this.bookings,
+    this.rejectMemberDeletion = false,
   });
 
   @override
@@ -30,6 +36,20 @@ class _AdminGymDataService extends GymDataService {
   ) async => [];
 
   @override
+  Future<void> updateStudentMembershipPlan({
+    required String studentUid,
+    required String? membershipPlan,
+  }) async {
+    savedMembershipPlan = membershipPlan;
+  }
+
+  @override
+  Future<void> deleteInactiveStudent(String studentUid) async {
+    if (rejectMemberDeletion) throw const MemberHasActivityException();
+    deletedStudentUid = studentUid;
+  }
+
+  @override
   Future<List<GymBookingModel>> getBookingsForDate(DateTime date) async {
     return bookings
         .where(
@@ -39,6 +59,24 @@ class _AdminGymDataService extends GymDataService {
               booking.bookingDate.day == date.day,
         )
         .toList();
+  }
+
+  @override
+  Future<Set<String>> getSuspendedClassesForDate(DateTime date) async =>
+      suspendedClassIds;
+
+  @override
+  Future<void> setClassSuspended({
+    required DateTime date,
+    String? slotId,
+    required bool suspended,
+  }) async {
+    final id = slotId ?? GymSchedule.dateKey(date);
+    if (suspended) {
+      suspendedClassIds.add(id);
+    } else {
+      suspendedClassIds.remove(id);
+    }
   }
 }
 
@@ -116,5 +154,114 @@ void main() {
     expect(find.text('+56912345678'), findsOneWidget);
     expect(find.text('student@example.com'), findsOneWidget);
     expect(find.text('20 años'), findsOneWidget);
+    expect(find.text('Sin plan asignado'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), 'Plan mensual');
+    await tester.ensureVisible(find.text('GUARDAR PLAN'));
+    await tester.tap(find.text('GUARDAR PLAN'));
+    await tester.pumpAndSettle();
+    expect(gymDataService.savedMembershipPlan, 'Plan mensual');
+    expect(find.text('Plan mensual'), findsNWidgets(2));
+
+    await tester.ensureVisible(find.text('ELIMINAR SOCIO'));
+    await tester.tap(find.text('ELIMINAR SOCIO'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ELIMINAR'));
+    await tester.pumpAndSettle();
+
+    expect(gymDataService.deletedStudentUid, student.uid);
+    expect(find.text('Aún no hay socios registrados.'), findsOneWidget);
+  });
+
+  testWidgets('admin cannot delete a member with activity', (
+    WidgetTester tester,
+  ) async {
+    final localStorage = LocalStorageService();
+    final student = GymUserModel(
+      uid: 'student-1',
+      email: 'student@example.com',
+      displayName: 'Camila Alumna',
+    );
+    final gymDataService = _AdminGymDataService(
+      localStorage,
+      students: [student],
+      bookings: const [],
+      rejectMemberDeletion: true,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AdminHomeScreen(
+          adminUser: const GymUserModel(
+            uid: 'admin-1',
+            email: 'admin@example.com',
+            displayName: 'Coach',
+            role: UserRole.admin,
+          ),
+          authService: AuthService(localStorage),
+          gymDataService: gymDataService,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Socios'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(student.displayName));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('ELIMINAR SOCIO'));
+    await tester.tap(find.text('ELIMINAR SOCIO'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ELIMINAR'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('PERFIL DEL SOCIO'), findsOneWidget);
+    expect(
+      find.text(
+        'No se puede eliminar al socio porque tiene reservas o registros de entrenamiento.',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('admin can suspend a whole day and an individual block', (
+    WidgetTester tester,
+  ) async {
+    final localStorage = LocalStorageService();
+    final gymDataService = _AdminGymDataService(
+      localStorage,
+      students: const [],
+      bookings: const [],
+    );
+    final today = DateTime.now();
+    final dayKey = GymSchedule.dateKey(today);
+    final firstSlot = GymSchedule.getSlotsForDate(today).first;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AdminHomeScreen(
+          adminUser: const GymUserModel(
+            uid: 'admin-1',
+            email: 'admin@example.com',
+            displayName: 'Coach',
+            role: UserRole.admin,
+          ),
+          authService: AuthService(localStorage),
+          gymDataService: gymDataService,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('SUSPENDER DÍA'));
+    await tester.pumpAndSettle();
+    expect(gymDataService.suspendedClassIds, contains(dayKey));
+    expect(find.text('REACTIVAR DÍA'), findsOneWidget);
+
+    await tester.tap(find.text('REACTIVAR DÍA'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byTooltip('Suspender bloque').first);
+    await tester.tap(find.byTooltip('Suspender bloque').first);
+    await tester.pumpAndSettle();
+    expect(gymDataService.suspendedClassIds, contains(firstSlot.id));
   });
 }

@@ -50,12 +50,31 @@ Para habilitar el panel, registra la cuenta que será administradora y cambia
 manualmente `users/{uid}.role` a `admin` desde Firebase Console. Las reglas no
 permiten que un usuario se asigne ese rol desde la aplicación.
 
+En la ficha de socios, el administrador puede asignar o quitar el plan
+contratado. Solo puede eliminar socios sin reservas ni registros de
+entrenamiento; se conserva cualquier otro historial. La eliminación retira la
+ficha de Firestore y crea una marca que impide que la app vuelva a crearla, pero
+no elimina la cuenta de Firebase Authentication; eso requiere una función de
+servidor confiable.
+
 Las reservas usan la colección `bookings` y la colección auxiliar
 `booking_slot_counts`. Al abrir el panel de administración se migran una sola
 vez los conteos de las reservas antiguas, sin borrar esos documentos. Después,
 las reservas y los conteos se actualizan en una transacción de Firestore. La
 migración requiere reglas de administrador; los alumnos solo pueden leer los
-conteos agregados y sus propias reservas.
+conteos agregados y sus propias reservas. El aforo máximo es de 12 personas por
+bloque. El administrador puede suspender un bloque o todas las clases del día;
+las reglas de Firestore también rechazan reservas nuevas en clases suspendidas.
+
+Los pesos y repeticiones se editan desde el teclado y se guardan localmente
+mientras se entrena, incluso si se cierra la app. Cada ejercicio tiene cuatro
+series; en el primero, las tres iniciales se identifican como aproximación y
+la última, junto con las series de los demás ejercicios, como trabajo. El socio
+puede iniciar y finalizar la rutina para registrar el tiempo de la sesión. El
+perfil muestra el máximo de peso y las repeticiones de la última sesión, además
+de los avances del último mes (incluido el día actual); el administrador
+también puede consultar ese historial. Las rutinas que agrega administración
+aparecen en la app del socio en tiempo real.
 
 ## Firma Android de producción
 

@@ -33,7 +33,7 @@ class GymTimeSlot {
 /// Reglas y utilidades de horarios, aforo y cancelaciones de Bonobos Gym.
 class GymSchedule {
   // Capacidad máxima de alumnos por bloque horario.
-  static const int maxCapacityPerBlock = 15;
+  static const int maxCapacityPerBlock = 12;
 
   // Duración aproximada de cada bloque de entrenamiento: 1 hora 40 minutos (100 min).
   static const int blockDurationMinutes = 100;
@@ -136,11 +136,14 @@ class GymSchedule {
     return timeUntilStart >= minimumCancellationNotice;
   }
 
-  /// Verifica si aún quedan cupos disponibles según el aforo máximo de 15 personas.
+  /// Verifica si aún quedan cupos disponibles según el aforo máximo de 12 personas.
   static bool hasAvailableSpot({
     required int currentReservedCount,
     int maxCapacity = maxCapacityPerBlock,
   }) {
     return currentReservedCount < maxCapacity;
   }
+
+  static String dateKey(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
 }

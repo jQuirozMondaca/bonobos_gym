@@ -15,6 +15,7 @@ class StudentProfileTab extends StatefulWidget {
   final List<AssignedExerciseModel> exercises;
   final Map<String, List<SetLogEntry>> sessionSetsByExercise;
   final Map<String, WorkoutProgressLogModel> savedLogsByExercise;
+  final List<WorkoutProgressLogModel> progressLogs;
   final int totalBookedSlots;
 
   const StudentProfileTab({
@@ -24,6 +25,7 @@ class StudentProfileTab extends StatefulWidget {
     required this.exercises,
     required this.sessionSetsByExercise,
     required this.savedLogsByExercise,
+    required this.progressLogs,
     required this.totalBookedSlots,
   });
 
@@ -464,22 +466,37 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
   String _formatDate(DateTime date) =>
       '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
 
-  double _maxWeightForExercise(AssignedExerciseModel ex) {
-    double maxKg = ex.suggestedWeightKg;
-
-    final currentSets = widget.sessionSetsByExercise[ex.id] ?? [];
-    for (final s in currentSets) {
-      if (s.weightKg > maxKg) maxKg = s.weightKg;
-    }
-
+  SetLogEntry? _bestSetForExercise(AssignedExerciseModel ex) {
     final savedLog = widget.savedLogsByExercise[ex.id];
-    if (savedLog != null) {
-      for (final s in savedLog.sets) {
-        if (s.weightKg > maxKg) maxKg = s.weightKg;
-      }
-    }
+    if (savedLog == null) return null;
+    final recordedSets =
+        savedLog.sets
+            .where((set) => set.completed && set.weightKg > 0 && set.reps > 0)
+            .toList()
+          ..sort((a, b) {
+            final weightComparison = b.weightKg.compareTo(a.weightKg);
+            return weightComparison != 0
+                ? weightComparison
+                : b.reps.compareTo(a.reps);
+          });
+    return recordedSets.isEmpty ? null : recordedSets.first;
+  }
 
-    return maxKg;
+  DateTime _oneMonthAgo(DateTime today) {
+    final firstOfMonth = DateTime(today.year, today.month, 1);
+    final previousMonth = firstOfMonth.subtract(const Duration(days: 1));
+    final day = today.day < previousMonth.day ? today.day : previousMonth.day;
+    return DateTime(previousMonth.year, previousMonth.month, day);
+  }
+
+  String _sessionDurationText(WorkoutProgressLogModel log) {
+    final startedAt = log.sessionStartedAt;
+    final endedAt = log.sessionEndedAt;
+    if (startedAt == null || endedAt == null) return 'Sesión en curso';
+    final duration = endedAt.difference(startedAt);
+    final hours = duration.inHours.toString().padLeft(2, '0');
+    final minutes = duration.inMinutes.remainder(60).toString().padLeft(2, '0');
+    return 'Tiempo en gimnasio: $hours:$minutes h';
   }
 
   @override
@@ -659,8 +676,11 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
                   )
                 else
                   ...widget.exercises.map((ex) {
-                    final currentMax = _maxWeightForExercise(ex);
-                    final diff = currentMax - ex.suggestedWeightKg;
+                    final bestSet = _bestSetForExercise(ex);
+                    final currentMax = bestSet?.weightKg;
+                    final diff = currentMax == null
+                        ? 0.0
+                        : currentMax - ex.suggestedWeightKg;
                     final diffPrefix = diff > 0 ? '+' : '';
 
                     return Padding(
@@ -681,11 +701,15 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
                                 ),
                               ),
                               Text(
-                                '${currentMax.toStringAsFixed(1)} kg ($diffPrefix${diff.toStringAsFixed(1)} kg)',
+                                currentMax == null
+                                    ? 'Sin sesión registrada'
+                                    : '${currentMax.toStringAsFixed(1)} kg × ${bestSet!.reps} reps ($diffPrefix${diff.toStringAsFixed(1)} kg)',
                                 style: TextStyle(
                                   fontWeight: FontWeight.w800,
                                   fontSize: 12.5,
-                                  color: diff >= 0
+                                  color: currentMax == null
+                                      ? AppTheme.textMuted
+                                      : diff >= 0
                                       ? AppTheme.acidLime
                                       : AppTheme.warningAmber,
                                 ),
@@ -701,6 +725,78 @@ class _StudentProfileTabState extends State<StudentProfileTab> {
                       ),
                     );
                   }),
+                const SizedBox(height: 6),
+                Text(
+                  'Sesión más reciente: ${widget.progressLogs.isEmpty ? 'sin datos' : _sessionDurationText(widget.progressLogs.first)}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'AVANCES DEL ÚLTIMO MES',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 10),
+                ...(() {
+                  final now = DateTime.now();
+                  final today = DateTime(now.year, now.month, now.day);
+                  final from = _oneMonthAgo(today);
+                  final monthLogs = widget.progressLogs.where((log) {
+                    final logDay = DateTime(
+                      log.date.year,
+                      log.date.month,
+                      log.date.day,
+                    );
+                    return !logDay.isBefore(from) && !logDay.isAfter(today);
+                  }).toList()..sort((a, b) => b.date.compareTo(a.date));
+                  if (monthLogs.isEmpty) {
+                    return [
+                      Text(
+                        'Sin avances registrados en el último mes.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ];
+                  }
+                  return monthLogs.map((log) {
+                    final bestSet = log.sets
+                        .where(
+                          (set) =>
+                              set.completed && set.weightKg > 0 && set.reps > 0,
+                        )
+                        .fold<SetLogEntry?>(
+                          null,
+                          (best, set) =>
+                              best == null ||
+                                  set.weightKg > best.weightKg ||
+                                  (set.weightKg == best.weightKg &&
+                                      set.reps > best.reps)
+                              ? set
+                              : best,
+                        );
+                    final bestText = bestSet == null
+                        ? 'Sin series registradas'
+                        : '${bestSet.weightKg.toStringAsFixed(1)} kg × ${bestSet.reps} reps';
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        '${_formatDate(log.date)} · ${log.exerciseName}: $bestText',
+                        style: const TextStyle(
+                          color: AppTheme.textWhite,
+                          fontSize: 12,
+                        ),
+                      ),
+                    );
+                  }).toList();
+                })(),
               ],
             ),
           ),

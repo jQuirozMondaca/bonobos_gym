@@ -17,6 +17,19 @@ service cloud.firestore {
           .data.role == 'admin';
     }
 
+    function deletedUserPath(uid) {
+      return /databases/$(database)/documents/deleted_users/$(uid);
+    }
+
+    function activeStudent(uid) {
+      let userPath = /databases/$(database)/documents/users/$(uid);
+      return signedIn()
+        && request.auth.uid == uid
+        && exists(userPath)
+        && get(userPath).data.role == 'student'
+        && !exists(deletedUserPath(uid));
+    }
+
     function bookingPath(bookingId) {
       return /databases/$(database)/documents/bookings/$(bookingId);
     }
@@ -27,6 +40,10 @@ service cloud.firestore {
 
     function bookingCountsMigrationPath() {
       return /databases/$(database)/documents/app_metadata/booking_counts_v1;
+    }
+
+    function suspendedClassPath(classId) {
+      return /databases/$(database)/documents/suspended_classes/$(classId);
     }
 
     function bookingIdForCurrentUser(slotId) {
@@ -54,7 +71,7 @@ service cloud.firestore {
       let oldCount = exists(path) ? get(path).data.reservedCount : 0;
       return existsAfter(path)
         && getAfter(path).data.reservedCount == oldCount + 1
-        && getAfter(path).data.reservedCount <= 15
+        && getAfter(path).data.reservedCount <= 12
         && hasMatchingBookingAfter(slotId, bookingId);
     }
 
@@ -79,6 +96,7 @@ service cloud.firestore {
           'slotId',
           'slotRangeText',
           'bookingDate',
+          'bookingDateKey',
           'slotStartDateTime',
           'createdAt',
           'isSynced'
@@ -90,6 +108,7 @@ service cloud.firestore {
           'slotId',
           'slotRangeText',
           'bookingDate',
+          'bookingDateKey',
           'slotStartDateTime',
           'createdAt',
           'isSynced'
@@ -100,9 +119,19 @@ service cloud.firestore {
         && request.resource.data.studentName is string
         && request.resource.data.slotRangeText is string
         && request.resource.data.bookingDate is string
+        && request.resource.data.bookingDateKey is string
+        && request.resource.data.bookingDateKey.matches(
+          '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        )
         && request.resource.data.slotStartDateTime is string
         && request.resource.data.createdAt is string
         && request.resource.data.isSynced == true
+        && request.resource.data.slotId.matches(
+          '^' + request.resource.data.bookingDateKey + '_slot_.*$'
+        )
+        && activeStudent(request.auth.uid)
+        && !exists(suspendedClassPath(request.resource.data.slotId))
+        && !exists(suspendedClassPath(request.resource.data.bookingDateKey))
         && counterIncreasesWithBooking(
           request.resource.data.slotId,
           bookingId
@@ -110,7 +139,8 @@ service cloud.firestore {
     }
 
     match /users/{uid} {
-      allow get: if isOwner(uid) || isAdmin();
+      allow get: if (isOwner(uid) && !exists(deletedUserPath(uid)))
+        || isAdmin();
       allow list: if isAdmin();
 
       allow create: if isOwner(uid)
@@ -132,14 +162,29 @@ service cloud.firestore {
           'photoUrl',
           'role',
           'authProvider',
-          'createdAt'
+          'createdAt',
+          'membershipPlan'
         ])
         && request.resource.data.uid == uid
-        && request.resource.data.role == 'student';
+        && request.resource.data.role == 'student'
+        && !exists(deletedUserPath(uid));
 
       allow update: if request.resource.data.uid == uid
         && (
-          isAdmin()
+          (
+            isAdmin()
+            && request.resource.data.role == resource.data.role
+            && request.resource.data.diff(resource.data)
+              .affectedKeys()
+              .hasOnly(['membershipPlan'])
+            && (
+              request.resource.data.membershipPlan == null
+              || (
+                request.resource.data.membershipPlan is string
+                && request.resource.data.membershipPlan.size() <= 100
+              )
+            )
+          )
           || (
             isOwner(uid)
             && request.resource.data.role == resource.data.role
@@ -156,6 +201,15 @@ service cloud.firestore {
           )
         );
 
+      allow delete: if isAdmin() && resource.data.role == 'student';
+    }
+
+    match /deleted_users/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['deletedAt'])
+        && request.resource.data.deletedAt is timestamp;
       allow delete: if isAdmin();
     }
 
@@ -173,13 +227,12 @@ service cloud.firestore {
         || (signedIn() && resource.data.studentUid == request.auth.uid);
       allow create: if isAdmin()
         || (
-          signedIn()
+          activeStudent(request.resource.data.studentUid)
           && request.resource.data.id == logId
-          && request.resource.data.studentUid == request.auth.uid
         );
       allow update: if isAdmin()
         || (
-          signedIn()
+          activeStudent(resource.data.studentUid)
           && resource.data.studentUid == request.auth.uid
           && request.resource.data.studentUid == resource.data.studentUid
           && request.resource.data.id == logId
@@ -217,7 +270,7 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly(['reservedCount'])
           && request.resource.data.reservedCount is int
           && request.resource.data.reservedCount == 1
-          && request.resource.data.reservedCount <= 15
+          && request.resource.data.reservedCount <= 12
           && hasMatchingBookingAfter(
             slotId,
             bookingIdForCurrentUser(slotId)
@@ -233,7 +286,7 @@ service cloud.firestore {
           && request.resource.data.reservedCount is int
           && request.resource.data.reservedCount
             == resource.data.reservedCount + 1
-          && request.resource.data.reservedCount <= 15
+          && request.resource.data.reservedCount <= 12
           && hasMatchingBookingAfter(
             slotId,
             bookingIdForCurrentUser(slotId)
@@ -250,6 +303,20 @@ service cloud.firestore {
         );
 
       allow delete: if false;
+    }
+
+    match /suspended_classes/{classId} {
+      allow get, list: if signedIn();
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly([
+          'dateKey',
+          'slotId',
+          'suspendedAt'
+        ])
+        && request.resource.data.dateKey is string
+        && request.resource.data.slotId is string
+        && request.resource.data.suspendedAt is timestamp;
+      allow delete: if isAdmin();
     }
 
     match /app_metadata/booking_counts_v1 {

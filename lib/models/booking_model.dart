@@ -55,6 +55,8 @@ class GymBookingModel {
       'slotId': slotId,
       'slotRangeText': slotRangeText,
       'bookingDate': bookingDate.toIso8601String(),
+      'bookingDateKey':
+          '${bookingDate.year.toString().padLeft(4, '0')}-${bookingDate.month.toString().padLeft(2, '0')}-${bookingDate.day.toString().padLeft(2, '0')}',
       'slotStartDateTime': slotStartDateTime.toIso8601String(),
       'createdAt': createdAt.toIso8601String(),
       'isSynced': isSynced,

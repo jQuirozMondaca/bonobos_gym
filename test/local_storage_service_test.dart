@@ -16,6 +16,7 @@ void main() {
       Hive.openBox<String>('bonobos_user_box'),
       Hive.openBox<String>('bonobos_exercises_box'),
       Hive.openBox<String>('bonobos_workout_logs_box'),
+      Hive.openBox<String>('bonobos_workout_sessions_box'),
       Hive.openBox<String>('bonobos_bookings_box'),
       Hive.openBox<String>('bonobos_booking_cancellations_box'),
       Hive.openBox<String>('bonobos_holidays_box'),
@@ -64,5 +65,47 @@ void main() {
 
     await storage.removePendingBookingCancellation('booking-1');
     expect(storage.getPendingBookingCancellations(), isEmpty);
+  });
+
+  test('workout drafts and session times persist in local storage', () async {
+    final startedAt = DateTime(2026, 5, 10, 8);
+    final endedAt = DateTime(2026, 5, 10, 9, 15);
+    final session = WorkoutSessionModel(
+      studentUid: 'student-a',
+      date: startedAt,
+      startedAt: startedAt,
+      endedAt: endedAt,
+    );
+    final log = WorkoutProgressLogModel(
+      id: 'student-a_ex-1_2026_5_10',
+      studentUid: 'student-a',
+      exerciseId: 'ex-1',
+      exerciseName: 'Press banca',
+      date: startedAt,
+      sets: const [
+        SetLogEntry(setNumber: 4, weightKg: 60, reps: 8, completed: true),
+      ],
+      updatedAt: endedAt,
+      sessionStartedAt: startedAt,
+      sessionEndedAt: endedAt,
+    );
+
+    await storage.saveWorkoutSession(session);
+    await storage.saveWorkoutLog(log);
+
+    await Hive.close();
+    Hive.init(tempDirectory.path);
+    await Future.wait([
+      Hive.openBox<String>('bonobos_workout_logs_box'),
+      Hive.openBox<String>('bonobos_workout_sessions_box'),
+    ]);
+    storage = LocalStorageService();
+
+    expect(storage.getWorkoutSession('student-a', startedAt)?.endedAt, endedAt);
+    final restoredLog = storage.getWorkoutLogs(studentUid: 'student-a').single;
+    expect(restoredLog.sessionStartedAt, startedAt);
+    expect(restoredLog.sessionEndedAt, endedAt);
+    expect(restoredLog.sets.single.weightKg, 60);
+    expect(restoredLog.sets.single.reps, 8);
   });
 }

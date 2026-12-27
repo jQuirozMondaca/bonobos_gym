@@ -9,6 +9,7 @@ class GymUserModel {
   final String? phoneNumber;
   final DateTime? birthDate;
   final String? photoUrl;
+  final String? membershipPlan;
   final UserRole role;
   final String authProvider; // Ej: 'password', 'google'
   final DateTime? createdAt;
@@ -20,6 +21,7 @@ class GymUserModel {
     this.phoneNumber,
     this.birthDate,
     this.photoUrl,
+    this.membershipPlan,
     this.role = UserRole.student,
     this.authProvider = 'password',
     this.createdAt,
@@ -78,6 +80,7 @@ class GymUserModel {
       phoneNumber: map['phoneNumber'] as String?,
       birthDate: parsedBirthDate,
       photoUrl: map['photoUrl'] as String?,
+      membershipPlan: map['membershipPlan'] as String?,
       role: _roleFromString(map['role'] as String?),
       authProvider: (map['authProvider'] as String?) ?? 'password',
       createdAt: parsedDate,
@@ -93,6 +96,7 @@ class GymUserModel {
       'phoneNumber': phoneNumber,
       'birthDate': birthDate?.toIso8601String(),
       'photoUrl': photoUrl,
+      'membershipPlan': membershipPlan,
       'role': _roleToString(role),
       'authProvider': authProvider,
       'createdAt': createdAt?.toIso8601String(),
@@ -108,6 +112,8 @@ class GymUserModel {
     bool clearBirthDate = false,
     bool clearPhoneNumber = false,
     String? photoUrl,
+    String? membershipPlan,
+    bool clearMembershipPlan = false,
     UserRole? role,
     String? authProvider,
     DateTime? createdAt,
@@ -119,6 +125,9 @@ class GymUserModel {
       phoneNumber: clearPhoneNumber ? null : phoneNumber ?? this.phoneNumber,
       birthDate: clearBirthDate ? null : birthDate ?? this.birthDate,
       photoUrl: photoUrl ?? this.photoUrl,
+      membershipPlan: clearMembershipPlan
+          ? null
+          : membershipPlan ?? this.membershipPlan,
       role: role ?? this.role,
       authProvider: authProvider ?? this.authProvider,
       createdAt: createdAt ?? this.createdAt,

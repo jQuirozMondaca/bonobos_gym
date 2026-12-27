@@ -35,14 +35,20 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   bool _loadingProgress = false;
   bool _loadingDailyBookings = true;
   bool _savingExercise = false;
+  bool _savingMemberPlan = false;
+  bool _deletingMember = false;
+  bool _updatingClassSuspension = false;
   String? _loadError;
   String? _dailyBookingsError;
+  String? _bookingMigrationError;
+  String? _studentProgressError;
 
   List<GymUserModel> _students = [];
   GymUserModel? _selectedStudent;
   GymUserModel? _selectedMember;
   List<WorkoutProgressLogModel> _studentLogs = [];
   List<GymBookingModel> _dailyBookings = [];
+  Set<String> _suspendedClassIds = {};
   late DateTime _selectedBookingDate;
   int _dailyBookingsRequestId = 0;
   int _selectedAdminTab = 0;
@@ -51,10 +57,10 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   final _formKey = GlobalKey<FormState>();
   final _exerciseNameController = TextEditingController();
   final _muscleGroupController = TextEditingController(text: 'Piernas');
-  final _setsController = TextEditingController(text: '4');
   final _repsController = TextEditingController(text: '10');
   final _weightController = TextEditingController(text: '40');
   final _notesController = TextEditingController();
+  final _memberPlanController = TextEditingController();
   int _restSeconds = 120;
 
   @override
@@ -63,6 +69,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     final today = DateTime.now();
     _selectedBookingDate = DateTime(today.year, today.month, today.day);
     _loadStudents();
+    _initializeBookingCounts();
     _loadDailyBookings(_selectedBookingDate);
   }
 
@@ -70,10 +77,10 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   void dispose() {
     _exerciseNameController.dispose();
     _muscleGroupController.dispose();
-    _setsController.dispose();
     _repsController.dispose();
     _weightController.dispose();
     _notesController.dispose();
+    _memberPlanController.dispose();
     super.dispose();
   }
 
@@ -84,7 +91,6 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       _loadError = null;
     });
     try {
-      await widget.gymDataService.initializeLegacyBookingCounts();
       final students = await widget.gymDataService.getAllStudents();
       if (!mounted) return;
       setState(() {
@@ -104,21 +110,45 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     }
   }
 
+  Future<void> _initializeBookingCounts() async {
+    try {
+      await widget.gymDataService.initializeLegacyBookingCounts();
+      if (!mounted) return;
+      setState(() => _bookingMigrationError = null);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _bookingMigrationError = error.toString());
+    }
+  }
+
   /// Consulta los registros de avance (series, kg y repeticiones) del alumno elegido.
   Future<void> _loadStudentProgress(String studentUid) async {
-    setState(() => _loadingProgress = true);
+    setState(() {
+      _loadingProgress = true;
+      _studentProgressError = null;
+    });
     try {
       final logs = await widget.gymDataService.getStudentProgressLogs(
         studentUid,
       );
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+      final from = _oneMonthAgo(today);
+      final monthlyLogs = logs.where((log) {
+        final logDay = DateTime(log.date.year, log.date.month, log.date.day);
+        return !logDay.isBefore(from) && !logDay.isAfter(today);
+      }).toList();
       if (!mounted) return;
       setState(() {
-        _studentLogs = logs;
+        _studentLogs = monthlyLogs;
         _loadingProgress = false;
       });
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
-      setState(() => _loadingProgress = false);
+      setState(() {
+        _loadingProgress = false;
+        _studentProgressError = error.toString();
+      });
     }
   }
 
@@ -131,9 +161,13 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
 
     try {
       final bookings = await widget.gymDataService.getBookingsForDate(date);
+      final suspended = await widget.gymDataService.getSuspendedClassesForDate(
+        date,
+      );
       if (!mounted || requestId != _dailyBookingsRequestId) return;
       setState(() {
         _dailyBookings = bookings;
+        _suspendedClassIds = suspended;
         _loadingDailyBookings = false;
       });
     } catch (error) {
@@ -144,6 +178,109 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
         _dailyBookingsError = error.toString();
       });
     }
+  }
+
+  DateTime _oneMonthAgo(DateTime today) {
+    final firstOfMonth = DateTime(today.year, today.month, 1);
+    final previousMonth = firstOfMonth.subtract(const Duration(days: 1));
+    final day = today.day < previousMonth.day ? today.day : previousMonth.day;
+    return DateTime(previousMonth.year, previousMonth.month, day);
+  }
+
+  Future<void> _setClassSuspended({
+    String? slotId,
+    required bool suspended,
+  }) async {
+    setState(() => _updatingClassSuspension = true);
+    try {
+      await widget.gymDataService.setClassSuspended(
+        date: _selectedBookingDate,
+        slotId: slotId,
+        suspended: suspended,
+      );
+      await _loadDailyBookings(_selectedBookingDate);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text('No se pudo actualizar la clase: $error'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _updatingClassSuspension = false);
+    }
+  }
+
+  Widget _buildClassSuspensionSection() {
+    final dateKey = GymSchedule.dateKey(_selectedBookingDate);
+    final wholeDaySuspended = _suspendedClassIds.contains(dateKey);
+    final slots = GymSchedule.getSlotsForDate(_selectedBookingDate);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'CLASES DEL DÍA',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+                OutlinedButton(
+                  onPressed: _updatingClassSuspension
+                      ? null
+                      : () => _setClassSuspended(suspended: !wholeDaySuspended),
+                  child: Text(
+                    wholeDaySuspended ? 'REACTIVAR DÍA' : 'SUSPENDER DÍA',
+                  ),
+                ),
+              ],
+            ),
+            if (wholeDaySuspended)
+              const Text(
+                'Todas las clases de esta fecha están suspendidas.',
+                style: TextStyle(color: AppTheme.warningAmber),
+              ),
+            ...slots.map((slot) {
+              final suspended =
+                  wholeDaySuspended || _suspendedClassIds.contains(slot.id);
+              final bookingCount = _dailyBookings
+                  .where((booking) => booking.slotId == slot.id)
+                  .length;
+              return ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text('${slot.label} · ${slot.rangeText}'),
+                subtitle: Text(
+                  '${suspended ? 'Suspendido' : 'Activo'} · $bookingCount reservas',
+                  style: TextStyle(
+                    color: suspended
+                        ? AppTheme.warningAmber
+                        : AppTheme.textMuted,
+                  ),
+                ),
+                trailing: IconButton(
+                  tooltip: suspended ? 'Reactivar bloque' : 'Suspender bloque',
+                  onPressed: _updatingClassSuspension || wholeDaySuspended
+                      ? null
+                      : () => _setClassSuspended(
+                          slotId: slot.id,
+                          suspended: !suspended,
+                        ),
+                  icon: Icon(
+                    suspended ? Icons.play_circle_outline : Icons.block,
+                    color: suspended ? AppTheme.acidLime : AppTheme.dangerRed,
+                  ),
+                ),
+              );
+            }),
+          ],
+        ),
+      ),
+    );
   }
 
   void _changeBookingDate(DateTime date) {
@@ -184,6 +321,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
           style: Theme.of(context).textTheme.titleMedium,
         ),
         const SizedBox(height: 8),
+        _buildClassSuspensionSection(),
+        const SizedBox(height: 8),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(12),
@@ -218,6 +357,23 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                     ),
                   ],
                 ),
+                if (_bookingMigrationError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Column(
+                      children: [
+                        Text(
+                          'No se pudieron inicializar los cupos de reservas: $_bookingMigrationError',
+                          style: const TextStyle(color: AppTheme.dangerRed),
+                        ),
+                        TextButton.icon(
+                          onPressed: _initializeBookingCounts,
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('REINTENTAR'),
+                        ),
+                      ],
+                    ),
+                  ),
                 if (_loadingDailyBookings)
                   const Padding(
                     padding: EdgeInsets.all(18),
@@ -374,6 +530,53 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                     'Edad',
                     member.age == null ? 'No disponible' : '${member.age} años',
                   ),
+                  _buildMemberDetail(
+                    Icons.card_membership_outlined,
+                    'Plan contratado',
+                    member.membershipPlan?.isNotEmpty == true
+                        ? member.membershipPlan!
+                        : 'Sin plan asignado',
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        TextField(
+                          controller: _memberPlanController,
+                          maxLength: 100,
+                          decoration: const InputDecoration(
+                            labelText: 'Plan contratado',
+                            hintText: 'Ej.: Plan mensual, 3 veces por semana',
+                          ),
+                        ),
+                        ElevatedButton.icon(
+                          onPressed: _savingMemberPlan || _deletingMember
+                              ? null
+                              : _saveMemberPlan,
+                          icon: const Icon(Icons.save_outlined),
+                          label: Text(
+                            _savingMemberPlan ? 'GUARDANDO...' : 'GUARDAR PLAN',
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          onPressed: _savingMemberPlan || _deletingMember
+                              ? null
+                              : _confirmDeleteMember,
+                          icon: const Icon(Icons.delete_outline),
+                          label: Text(
+                            _deletingMember
+                                ? 'ELIMINANDO...'
+                                : 'ELIMINAR SOCIO',
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppTheme.dangerRed,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -422,7 +625,10 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                   overflow: TextOverflow.ellipsis,
                 ),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => setState(() => _selectedMember = student),
+                onTap: () {
+                  _memberPlanController.text = student.membershipPlan ?? '';
+                  setState(() => _selectedMember = student);
+                },
               ),
             ),
           ),
@@ -444,6 +650,118 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   String _formatMemberDate(DateTime date) =>
       '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
 
+  Future<void> _saveMemberPlan() async {
+    final member = _selectedMember;
+    if (member == null) return;
+    final planText = _memberPlanController.text.trim();
+    final plan = planText.isEmpty ? null : planText;
+
+    setState(() => _savingMemberPlan = true);
+    try {
+      await widget.gymDataService.updateStudentMembershipPlan(
+        studentUid: member.uid,
+        membershipPlan: plan,
+      );
+      final updatedMember = member.copyWith(
+        membershipPlan: plan,
+        clearMembershipPlan: plan == null,
+      );
+      if (!mounted) return;
+      setState(() {
+        _selectedMember = updatedMember;
+        _students = _students
+            .map(
+              (student) => student.uid == member.uid ? updatedMember : student,
+            )
+            .toList();
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Plan del socio actualizado ✓')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text('No se pudo guardar el plan: $error'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _savingMemberPlan = false);
+    }
+  }
+
+  Future<void> _confirmDeleteMember() async {
+    final member = _selectedMember;
+    if (member == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Eliminar socio'),
+        content: Text(
+          'Se eliminará la ficha de ${member.displayName}. Solo se permite si no tiene reservas ni registros de entrenamiento. La cuenta de acceso quedará bloqueada y el historial se conserva.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('CANCELAR'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: TextButton.styleFrom(foregroundColor: AppTheme.dangerRed),
+            child: const Text('ELIMINAR'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    setState(() => _deletingMember = true);
+    try {
+      await widget.gymDataService.deleteInactiveStudent(member.uid);
+      if (!mounted) return;
+      final remainingStudents = _students
+          .where((student) => student.uid != member.uid)
+          .toList();
+      final selectedStudentWasDeleted = _selectedStudent?.uid == member.uid;
+      setState(() {
+        _students = remainingStudents;
+        _selectedMember = null;
+        if (selectedStudentWasDeleted) {
+          _selectedStudent = remainingStudents.isEmpty
+              ? null
+              : remainingStudents.first;
+          _studentLogs = [];
+        }
+      });
+      if (selectedStudentWasDeleted && _selectedStudent != null) {
+        await _loadStudentProgress(_selectedStudent!.uid);
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Ficha del socio eliminada ✓')),
+      );
+    } on MemberHasActivityException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text(error.toString()),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text('No se pudo eliminar al socio: $error'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _deletingMember = false);
+    }
+  }
+
   /// Asigna un nuevo ejercicio al alumno seleccionado en Firestore.
   Future<void> _assignExercise() async {
     final student = _selectedStudent;
@@ -458,7 +776,6 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
 
     setState(() => _savingExercise = true);
     try {
-      final sets = int.tryParse(_setsController.text.trim()) ?? 3;
       final weight = double.tryParse(_weightController.text.trim()) ?? 0;
 
       final exercise = AssignedExerciseModel(
@@ -468,7 +785,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
         muscleGroup: _muscleGroupController.text.trim().isEmpty
             ? 'General'
             : _muscleGroupController.text.trim(),
-        targetSets: sets.clamp(1, 12),
+        targetSets: 4,
         targetReps: _repsController.text.trim(),
         suggestedWeightKg: weight.clamp(0, 500),
         restSeconds: _restSeconds,
@@ -662,40 +979,20 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                                 ],
                               ),
                               const SizedBox(height: 12),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TextFormField(
-                                      controller: _setsController,
-                                      keyboardType: TextInputType.number,
-                                      decoration: const InputDecoration(
-                                        labelText: 'Series',
-                                      ),
-                                      validator: (val) {
-                                        final n = int.tryParse(
-                                          val?.trim() ?? '',
-                                        );
-                                        if (n == null || n < 1) {
-                                          return 'Inválido';
-                                        }
-                                        return null;
-                                      },
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: TextFormField(
-                                      controller: _repsController,
-                                      decoration: const InputDecoration(
-                                        labelText: 'Reps (ej. 8-12)',
-                                      ),
-                                      validator: (val) =>
-                                          (val == null || val.trim().isEmpty)
-                                          ? 'Requerido'
-                                          : null,
-                                    ),
-                                  ),
-                                ],
+                              const Text(
+                                '4 series por ejercicio · el primero incluye 3 de aproximación.',
+                                style: TextStyle(color: AppTheme.textMuted),
+                              ),
+                              const SizedBox(height: 8),
+                              TextFormField(
+                                controller: _repsController,
+                                decoration: const InputDecoration(
+                                  labelText: 'Reps (ej. 8-12)',
+                                ),
+                                validator: (val) =>
+                                    (val == null || val.trim().isEmpty)
+                                    ? 'Requerido'
+                                    : null,
                               ),
                               const SizedBox(height: 12),
                               Row(
@@ -775,6 +1072,16 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                           ),
                         ),
                       )
+                    else if (_studentProgressError != null)
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Text(
+                            'No se pudo cargar el progreso: $_studentProgressError',
+                            style: const TextStyle(color: AppTheme.dangerRed),
+                          ),
+                        ),
+                      )
                     else if (_studentLogs.isEmpty)
                       const Card(
                         child: Padding(
@@ -787,12 +1094,36 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                       )
                     else
                       ..._studentLogs.map((log) {
-                        final summary = log.sets
-                            .map(
-                              (s) =>
-                                  'S${s.setNumber}: ${s.weightKg}kg x ${s.reps}',
+                        final bestSet = log.sets
+                            .where(
+                              (set) =>
+                                  set.completed &&
+                                  set.weightKg > 0 &&
+                                  set.reps > 0,
                             )
-                            .join(' · ');
+                            .fold<SetLogEntry?>(
+                              null,
+                              (best, set) =>
+                                  best == null ||
+                                      set.weightKg > best.weightKg ||
+                                      (set.weightKg == best.weightKg &&
+                                          set.reps > best.reps)
+                                  ? set
+                                  : best,
+                            );
+                        final summary = bestSet == null
+                            ? 'Sin series registradas'
+                            : 'Máximo de la sesión: ${bestSet.weightKg.toStringAsFixed(1)} kg × ${bestSet.reps} reps';
+                        final duration =
+                            log.sessionStartedAt != null &&
+                                log.sessionEndedAt != null
+                            ? log.sessionEndedAt!.difference(
+                                log.sessionStartedAt!,
+                              )
+                            : null;
+                        final durationText = duration == null
+                            ? 'Sesión en curso'
+                            : 'Tiempo en gimnasio: ${duration.inHours.toString().padLeft(2, '0')}:${duration.inMinutes.remainder(60).toString().padLeft(2, '0')} h';
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 10),
                           child: Card(
@@ -809,12 +1140,19 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                                   ),
                                   const SizedBox(height: 4),
                                   Text(
-                                    summary,
+                                    '${_formatSelectedBookingDate(log.date)} · $summary',
                                     style: const TextStyle(
                                       color: AppTheme.acidLime,
                                       fontWeight: FontWeight.w600,
                                       fontSize: 13,
                                     ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    durationText,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall,
                                   ),
                                 ],
                               ),

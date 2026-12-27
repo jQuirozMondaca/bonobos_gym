@@ -54,6 +54,7 @@ void main() {
               exercises: const [],
               sessionSetsByExercise: const {},
               savedLogsByExercise: const {},
+              progressLogs: const [],
               totalBookedSlots: 0,
             ),
           ),

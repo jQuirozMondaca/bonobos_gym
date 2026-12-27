@@ -365,6 +365,12 @@ class AuthService {
     required User firebaseUser,
     required String provider,
   }) async {
+    final deletedUser = await _firestore
+        .collection('deleted_users')
+        .doc(firebaseUser.uid)
+        .get(const GetOptions(source: Source.server));
+    if (deletedUser.exists) throw const DeletedMemberProfileException();
+
     final docRef = _firestore.collection('users').doc(firebaseUser.uid);
     final snapshot = await docRef.get();
 
@@ -423,4 +429,12 @@ class AuthService {
         .doc(profile.uid)
         .set(profile.toMap(), SetOptions(merge: true));
   }
+}
+
+class DeletedMemberProfileException implements Exception {
+  const DeletedMemberProfileException();
+
+  @override
+  String toString() =>
+      'Esta ficha fue eliminada por administración. Si crees que es un error, contacta al gimnasio.';
 }

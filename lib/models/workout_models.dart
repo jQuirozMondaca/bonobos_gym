@@ -123,6 +123,8 @@ class WorkoutProgressLogModel {
   final DateTime date;
   final List<SetLogEntry> sets;
   final DateTime updatedAt;
+  final DateTime? sessionStartedAt;
+  final DateTime? sessionEndedAt;
   final bool isSynced;
 
   const WorkoutProgressLogModel({
@@ -133,6 +135,8 @@ class WorkoutProgressLogModel {
     required this.date,
     required this.sets,
     required this.updatedAt,
+    this.sessionStartedAt,
+    this.sessionEndedAt,
     this.isSynced = false,
   });
 
@@ -168,6 +172,8 @@ class WorkoutProgressLogModel {
       date: parsedDate,
       sets: parsedSets,
       updatedAt: parsedUpdated,
+      sessionStartedAt: _parseOptionalDate(map['sessionStartedAt']),
+      sessionEndedAt: _parseOptionalDate(map['sessionEndedAt']),
       isSynced: (map['isSynced'] as bool?) ?? false,
     );
   }
@@ -181,6 +187,10 @@ class WorkoutProgressLogModel {
       'date': date.toIso8601String(),
       'sets': sets.map((s) => s.toMap()).toList(),
       'updatedAt': updatedAt.toIso8601String(),
+      if (sessionStartedAt != null)
+        'sessionStartedAt': sessionStartedAt!.toIso8601String(),
+      if (sessionEndedAt != null)
+        'sessionEndedAt': sessionEndedAt!.toIso8601String(),
       'isSynced': isSynced,
     };
   }
@@ -193,6 +203,8 @@ class WorkoutProgressLogModel {
     DateTime? date,
     List<SetLogEntry>? sets,
     DateTime? updatedAt,
+    DateTime? sessionStartedAt,
+    DateTime? sessionEndedAt,
     bool? isSynced,
   }) {
     return WorkoutProgressLogModel(
@@ -203,7 +215,47 @@ class WorkoutProgressLogModel {
       date: date ?? this.date,
       sets: sets ?? this.sets,
       updatedAt: updatedAt ?? this.updatedAt,
+      sessionStartedAt: sessionStartedAt ?? this.sessionStartedAt,
+      sessionEndedAt: sessionEndedAt ?? this.sessionEndedAt,
       isSynced: isSynced ?? this.isSynced,
     );
   }
+}
+
+DateTime? _parseOptionalDate(dynamic value) {
+  if (value is DateTime) return value;
+  if (value is String && value.isNotEmpty) return DateTime.tryParse(value);
+  return null;
+}
+
+class WorkoutSessionModel {
+  final String studentUid;
+  final DateTime date;
+  final DateTime startedAt;
+  final DateTime? endedAt;
+
+  const WorkoutSessionModel({
+    required this.studentUid,
+    required this.date,
+    required this.startedAt,
+    this.endedAt,
+  });
+
+  factory WorkoutSessionModel.fromMap(Map<String, dynamic> map) {
+    return WorkoutSessionModel(
+      studentUid: map['studentUid'] as String,
+      date: DateTime.parse(map['date'] as String),
+      startedAt: DateTime.parse(map['startedAt'] as String),
+      endedAt: map['endedAt'] is String
+          ? DateTime.tryParse(map['endedAt'] as String)
+          : null,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+    'studentUid': studentUid,
+    'date': date.toIso8601String(),
+    'startedAt': startedAt.toIso8601String(),
+    if (endedAt != null) 'endedAt': endedAt!.toIso8601String(),
+  };
 }

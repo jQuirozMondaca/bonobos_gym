@@ -22,7 +22,7 @@ import '../widgets/student_profile_tab.dart';
 /// Integra:
 /// 1) Registro de ejercicios, pesos y repeticiones (guardado local + Firebase).
 /// 2) Cronómetro de descanso programable (90s, 120s, 180s) con alarma.
-/// 3) Reserva de horarios por día con fecha (ej. "Lun 26"), aforo de 15 y
+/// 3) Reserva de horarios por día con fecha (ej. "Lun 26"), aforo de 12 y
 ///    cancelación con mínimo 3 horas de anticipación.
 /// 4) Perfil de usuario con foto (cámara/galería), estadísticas y cambio de clave.
 class StudentHomeScreen extends StatefulWidget {
@@ -47,12 +47,18 @@ class StudentHomeScreen extends StatefulWidget {
 
 class _StudentHomeScreenState extends State<StudentHomeScreen>
     with WidgetsBindingObserver {
+  static const int _setsPerExercise = 4;
+
   int _currentTabIndex = 0;
 
   // --- Estado de Rutina y Avances ---
   bool _loadingExercises = true;
   bool _loadingHolidays = true;
   List<AssignedExerciseModel> _exercises = [];
+  List<WorkoutProgressLogModel> _allProgressLogs = [];
+  WorkoutSessionModel? _workoutSession;
+  StreamSubscription<List<AssignedExerciseModel>>? _exerciseSubscription;
+  String? _exerciseStreamError;
   Map<DateTime, String> _holidaysByDate = {};
   String? _holidayError;
   // Mapa exerciseId -> lista de series editables del día
@@ -79,6 +85,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
   // Conteos agregados por bloque; los datos personales se limitan a mis reservas.
   final Map<String, int> _slotBookingCounts = {};
   final Set<String> _myBookedSlotIds = {};
+  final Set<String> _suspendedClassIds = {};
 
   @override
   void initState() {
@@ -86,12 +93,14 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
     WidgetsBinding.instance.addObserver(this);
     _initWeekDays();
     unawaited(_loadHolidays());
+    _listenForAssignedExercises();
     _loadInitialData();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _exerciseSubscription?.cancel();
     _restTimer?.cancel();
     unawaited(_cancelTimerNotification());
     _alarmPlayer.dispose();
@@ -218,21 +227,59 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
       loadError ??= error.toString();
     }
 
+    final today = DateTime.now();
+    final todayKey = GymSchedule.dateKey(today);
+    final dailyLogs = savedLogs
+        .where((log) => GymSchedule.dateKey(log.date) == todayKey)
+        .toList();
+    final dailyLogsByExercise = {
+      for (final log in dailyLogs) log.exerciseId: log,
+    };
     for (final ex in exercisesToUse) {
+      final dailyLog = dailyLogsByExercise[ex.id];
       _sessionSetsByExercise[ex.id] = List.generate(
-        ex.targetSets,
+        _setsPerExercise,
         (index) => SetLogEntry(
           setNumber: index + 1,
-          weightKg: ex.suggestedWeightKg,
-          reps: _parseInitialReps(ex.targetReps),
-          completed: false,
+          weightKg: dailyLog != null && index < dailyLog.sets.length
+              ? dailyLog.sets[index].weightKg
+              : ex.suggestedWeightKg,
+          reps: dailyLog != null && index < dailyLog.sets.length
+              ? dailyLog.sets[index].reps
+              : _parseInitialReps(ex.targetReps),
+          completed: dailyLog != null && index < dailyLog.sets.length
+              ? dailyLog.sets[index].completed
+              : false,
         ),
       );
     }
 
+    final savedSession = widget.gymDataService.getWorkoutSession(
+      widget.user.uid,
+      today,
+    );
+    final logStartedAt = dailyLogs
+        .map((log) => log.sessionStartedAt)
+        .whereType<DateTime>()
+        .firstOrNull;
+    final logEndedAt = dailyLogs
+        .map((log) => log.sessionEndedAt)
+        .whereType<DateTime>()
+        .firstOrNull;
     if (!mounted) return;
     setState(() {
       _exercises = exercisesToUse;
+      _allProgressLogs = savedLogs;
+      _workoutSession =
+          savedSession ??
+          (logStartedAt == null
+              ? null
+              : WorkoutSessionModel(
+                  studentUid: widget.user.uid,
+                  date: today,
+                  startedAt: logStartedAt,
+                  endedAt: logEndedAt,
+                ));
       _loadingExercises = false;
       for (final log in savedLogs) {
         _savedLogsByExercise.putIfAbsent(log.exerciseId, () => log);
@@ -242,6 +289,52 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
     if (loadError != null && mounted) {
       setState(() => _bookingError = loadError);
     }
+  }
+
+  void _listenForAssignedExercises() {
+    _exerciseSubscription = widget.gymDataService
+        .watchExercisesForStudent(widget.user.uid)
+        .listen(
+          (items) {
+            if (items.isNotEmpty) unawaited(_applyAssignedExercises(items));
+          },
+          onError: (Object error) {
+            if (!mounted) return;
+            setState(() => _exerciseStreamError = error.toString());
+          },
+        );
+  }
+
+  Future<void> _applyAssignedExercises(
+    List<AssignedExerciseModel> exercises,
+  ) async {
+    try {
+      await widget.gymDataService.cacheAssignedExercises(exercises);
+    } catch (error) {
+      if (mounted) setState(() => _exerciseStreamError = error.toString());
+    }
+    if (!mounted) return;
+    setState(() {
+      final existingIds = exercises.map((exercise) => exercise.id).toSet();
+      _sessionSetsByExercise.removeWhere(
+        (exerciseId, _) => !existingIds.contains(exerciseId),
+      );
+      for (final exercise in exercises) {
+        _sessionSetsByExercise.putIfAbsent(
+          exercise.id,
+          () => List.generate(
+            _setsPerExercise,
+            (index) => SetLogEntry(
+              setNumber: index + 1,
+              weightKg: exercise.suggestedWeightKg,
+              reps: _parseInitialReps(exercise.targetReps),
+            ),
+          ),
+        );
+      }
+      _exercises = exercises;
+      _exerciseStreamError = null;
+    });
   }
 
   Future<void> _loadBookings() async {
@@ -257,6 +350,9 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
       final counts = await widget.gymDataService.getBookingCountsForSlots(
         slotIds,
       );
+      final suspended = await widget.gymDataService.getSuspendedClassesForDate(
+        _selectedBookingDay,
+      );
       final mySlotIds = <String>{};
       for (final booking in bookings) {
         mySlotIds.add(booking.slotId);
@@ -270,6 +366,9 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
         _myBookedSlotIds
           ..clear()
           ..addAll(mySlotIds);
+        _suspendedClassIds
+          ..clear()
+          ..addAll(suspended);
         _bookingError = null;
       });
     } catch (error) {
@@ -337,6 +436,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
     bool? completed,
     int? exerciseRestSeconds,
   }) {
+    if (_workoutSession?.endedAt != null) return;
     final currentList = _sessionSetsByExercise[exerciseId];
     if (currentList == null || setIndex >= currentList.length) return;
 
@@ -349,6 +449,9 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
     setState(() {
       currentList[setIndex] = updatedItem;
     });
+    _ensureWorkoutStarted();
+    final exercise = _exercises.firstWhere((item) => item.id == exerciseId);
+    unawaited(_saveWorkoutDraft(exercise));
 
     // Si el alumno marca la serie como completada, iniciamos el cronómetro de descanso
     if (completed == true) {
@@ -356,42 +459,178 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
     }
   }
 
-  Future<void> _saveExerciseProgress(AssignedExerciseModel exercise) async {
-    final sets = _sessionSetsByExercise[exercise.id] ?? [];
+  void _ensureWorkoutStarted() {
+    if (_workoutSession != null) return;
+    final now = DateTime.now();
+    final session = WorkoutSessionModel(
+      studentUid: widget.user.uid,
+      date: DateTime(now.year, now.month, now.day),
+      startedAt: now,
+    );
+    setState(() => _workoutSession = session);
+    unawaited(_persistWorkoutSession(session));
+  }
+
+  Future<void> _persistWorkoutSession(WorkoutSessionModel session) async {
+    try {
+      await widget.gymDataService.saveWorkoutSession(session);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text('No se pudo guardar la sesión: $error'),
+        ),
+      );
+    }
+  }
+
+  WorkoutProgressLogModel _buildProgressLog(
+    AssignedExerciseModel exercise, {
+    DateTime? endedAt,
+  }) {
     final today = DateTime.now();
     final logId =
         '${widget.user.uid}_${exercise.id}_${today.year}_${today.month}_${today.day}';
-
-    final log = WorkoutProgressLogModel(
+    return WorkoutProgressLogModel(
       id: logId,
       studentUid: widget.user.uid,
       exerciseId: exercise.id,
       exerciseName: exercise.name,
-      date: today,
-      sets: sets,
+      date: DateTime(today.year, today.month, today.day),
+      sets: List.unmodifiable(_sessionSetsByExercise[exercise.id] ?? []),
       updatedAt: DateTime.now(),
+      sessionStartedAt: _workoutSession?.startedAt,
+      sessionEndedAt: endedAt ?? _workoutSession?.endedAt,
       isSynced: false,
     );
+  }
 
-    // Guarda en el equipo móvil y luego sincroniza con Firebase
-    final saved = await widget.gymDataService.saveWorkoutProgress(log);
-
-    if (!mounted) return;
-    setState(() {
-      _savedLogsByExercise[exercise.id] = saved;
-    });
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: AppTheme.surfaceDark,
-        content: Text(
-          saved.isSynced
-              ? 'Guardado en equipo y sincronizado con Firebase ✓'
-              : 'Guardado en el equipo (pendiente de sync con Firebase)',
-          style: const TextStyle(color: AppTheme.textWhite),
+  Future<void> _saveWorkoutDraft(AssignedExerciseModel exercise) async {
+    try {
+      final draft = _buildProgressLog(exercise);
+      await widget.gymDataService.saveWorkoutDraft(draft);
+      if (!mounted) return;
+      setState(() {
+        _savedLogsByExercise[exercise.id] = draft;
+        _allProgressLogs = [
+          draft,
+          ..._allProgressLogs.where((log) => log.id != draft.id),
+        ];
+      });
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text('No se pudo guardar el avance del día: $error'),
         ),
-      ),
+      );
+    }
+  }
+
+  Future<void> _saveExerciseProgress(AssignedExerciseModel exercise) async {
+    _ensureWorkoutStarted();
+    final log = _buildProgressLog(exercise);
+
+    try {
+      // Guarda en el equipo móvil y luego sincroniza con Firebase
+      final saved = await widget.gymDataService.saveWorkoutProgress(log);
+
+      if (!mounted) return;
+      setState(() {
+        _savedLogsByExercise[exercise.id] = saved;
+        _allProgressLogs = [
+          saved,
+          ..._allProgressLogs.where((entry) => entry.id != saved.id),
+        ];
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.surfaceDark,
+          content: Text(
+            saved.isSynced
+                ? 'Guardado en equipo y sincronizado con Firebase ✓'
+                : 'Guardado en el equipo (pendiente de sync con Firebase)',
+            style: const TextStyle(color: AppTheme.textWhite),
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text('No se pudo guardar el avance: $error'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _finishWorkoutRoutine() async {
+    final session = _workoutSession;
+    if (session == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Inicia la rutina antes de finalizarla.')),
+      );
+      return;
+    }
+    if (session.endedAt != null) return;
+
+    final endedAt = DateTime.now();
+    final finishedSession = WorkoutSessionModel(
+      studentUid: session.studentUid,
+      date: session.date,
+      startedAt: session.startedAt,
+      endedAt: endedAt,
     );
+    setState(() => _workoutSession = finishedSession);
+
+    try {
+      await widget.gymDataService.saveWorkoutSession(finishedSession);
+      final logs = _exercises
+          .map((exercise) => _buildProgressLog(exercise, endedAt: endedAt))
+          .toList();
+      for (final log in logs) {
+        await widget.gymDataService.saveWorkoutDraft(log);
+      }
+      for (final exercise in _exercises) {
+        final saved = await widget.gymDataService.saveWorkoutProgress(
+          _buildProgressLog(exercise, endedAt: endedAt),
+        );
+        if (!mounted) return;
+        setState(() {
+          _savedLogsByExercise[exercise.id] = saved;
+          _allProgressLogs = [
+            saved,
+            ..._allProgressLogs.where((entry) => entry.id != saved.id),
+          ];
+        });
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Rutina finalizada. Duración: ${_formatWorkoutDuration(endedAt.difference(session.startedAt))}.',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text('No se pudo finalizar la rutina: $error'),
+        ),
+      );
+    }
+  }
+
+  String _formatWorkoutDuration(Duration duration) {
+    final hours = duration.inHours.toString().padLeft(2, '0');
+    final minutes = duration.inMinutes.remainder(60).toString().padLeft(2, '0');
+    return '$hours:$minutes h';
   }
 
   // ---------------------------------------------------------------------------
@@ -619,7 +858,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
   }
 
   // ---------------------------------------------------------------------------
-  // LÓGICA DE RESERVAS Y CANCELACIÓN (AFORO 15 / ANTICIPACIÓN 3 HORAS)
+  // LÓGICA DE RESERVAS Y CANCELACIÓN (AFORO 12 / ANTICIPACIÓN 3 HORAS)
   // ---------------------------------------------------------------------------
 
   Future<void> _toggleSlotBooking(DateTime day, GymTimeSlot slot) async {
@@ -628,6 +867,17 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('No se puede reservar en un día festivo.'),
+        ),
+      );
+      return;
+    }
+    if (!alreadyBooked &&
+        (_suspendedClassIds.contains(GymSchedule.dateKey(day)) ||
+            _suspendedClassIds.contains(slot.id))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text('Este bloque fue suspendido por administración.'),
         ),
       );
       return;
@@ -687,7 +937,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
       return;
     }
 
-    // Validar aforo máximo de 15 personas
+    // Validar aforo máximo de 12 personas
     if (!GymSchedule.hasAvailableSpot(
       currentReservedCount: bookedCount,
       maxCapacity: slot.maxCapacity,
@@ -696,7 +946,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
         const SnackBar(
           backgroundColor: AppTheme.dangerRed,
           content: Text(
-            'Bloque completo: se alcanzó el aforo máximo de 15 personas.',
+            'Bloque completo: se alcanzó el aforo máximo de 12 personas.',
           ),
         ),
       );
@@ -741,6 +991,15 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
           content: Text('Bloque completo: se alcanzó el aforo máximo.'),
         ),
       );
+    } on SlotSuspendedException {
+      await _loadBookings();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text('Este bloque fue suspendido por administración.'),
+        ),
+      );
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -768,6 +1027,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
         exercises: _exercises,
         sessionSetsByExercise: _sessionSetsByExercise,
         savedLogsByExercise: _savedLogsByExercise,
+        progressLogs: _allProgressLogs,
         totalBookedSlots: _myBookedSlotIds.length,
       ),
     ];
@@ -854,6 +1114,47 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
                 'Registra kilos y repeticiones. Se guarda en tu equipo y sincroniza con Firebase.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
+              if (_exerciseStreamError != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    'No se pudo actualizar la rutina en vivo: $_exerciseStreamError',
+                    style: const TextStyle(color: AppTheme.warningAmber),
+                  ),
+                ),
+              const SizedBox(height: 10),
+              if (_workoutSession?.endedAt == null)
+                Row(
+                  children: [
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: _workoutSession == null
+                            ? () {
+                                _ensureWorkoutStarted();
+                              }
+                            : _finishWorkoutRoutine,
+                        icon: Icon(
+                          _workoutSession == null
+                              ? Icons.play_arrow
+                              : Icons.flag_outlined,
+                        ),
+                        label: Text(
+                          _workoutSession == null
+                              ? 'INICIAR RUTINA'
+                              : 'FINALIZAR RUTINA',
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              else
+                Text(
+                  'Rutina finalizada · Duración: ${_formatWorkoutDuration(_workoutSession!.endedAt!.difference(_workoutSession!.startedAt))}',
+                  style: const TextStyle(
+                    color: AppTheme.acidLime,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
             ],
           );
         }
@@ -879,7 +1180,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
                             style: Theme.of(context).textTheme.titleMedium,
                           ),
                           Text(
-                            '${exercise.muscleGroup} · Meta: ${exercise.targetSets}x${exercise.targetReps} · Descanso: ${exercise.restSeconds}s',
+                            '${exercise.muscleGroup} · Series: ${sets.length}x${exercise.targetReps} · Descanso: ${exercise.restSeconds}s',
                             style: Theme.of(context).textTheme.bodySmall,
                           ),
                         ],
@@ -912,6 +1213,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
                 // Filas de cada serie
                 ...List.generate(sets.length, (sIdx) {
                   final s = sets[sIdx];
+                  final isWarmupSet = index == 1 && sIdx < 3;
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: Row(
@@ -919,54 +1221,52 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
                         SizedBox(
                           width: 54,
                           child: Text(
-                            'Serie ${s.setNumber}',
+                            'S${s.setNumber}\n${isWarmupSet ? 'Aprox.' : 'Trabajo'}',
                             style: const TextStyle(
                               fontWeight: FontWeight.w700,
-                              fontSize: 13,
+                              fontSize: 11,
                             ),
                           ),
                         ),
                         Expanded(
-                          child: _NumberAdjustBox(
+                          child: _WorkoutNumberField(
                             label: 'KG',
-                            valueText: s.weightKg.toStringAsFixed(1),
-                            onDecrement: () => _updateSetValues(
+                            value: s.weightKg,
+                            decimal: true,
+                            maxValue: 500,
+                            onChanged: (value) => _updateSetValues(
                               exerciseId: exercise.id,
                               setIndex: sIdx,
-                              weightKg: (s.weightKg - 2.5).clamp(0, 500),
+                              weightKg: value,
                             ),
-                            onIncrement: () => _updateSetValues(
-                              exerciseId: exercise.id,
-                              setIndex: sIdx,
-                              weightKg: (s.weightKg + 2.5).clamp(0, 500),
-                            ),
+                            enabled: _workoutSession?.endedAt == null,
                           ),
                         ),
                         const SizedBox(width: 8),
                         Expanded(
-                          child: _NumberAdjustBox(
+                          child: _WorkoutNumberField(
                             label: 'REPS',
-                            valueText: '${s.reps}',
-                            onDecrement: () => _updateSetValues(
+                            value: s.reps.toDouble(),
+                            decimal: false,
+                            maxValue: 100,
+                            onChanged: (value) => _updateSetValues(
                               exerciseId: exercise.id,
                               setIndex: sIdx,
-                              reps: (s.reps - 1).clamp(0, 100),
+                              reps: value.toInt(),
                             ),
-                            onIncrement: () => _updateSetValues(
-                              exerciseId: exercise.id,
-                              setIndex: sIdx,
-                              reps: (s.reps + 1).clamp(0, 100),
-                            ),
+                            enabled: _workoutSession?.endedAt == null,
                           ),
                         ),
                         const SizedBox(width: 8),
                         InkWell(
-                          onTap: () => _updateSetValues(
-                            exerciseId: exercise.id,
-                            setIndex: sIdx,
-                            completed: !s.completed,
-                            exerciseRestSeconds: exercise.restSeconds,
-                          ),
+                          onTap: _workoutSession?.endedAt != null
+                              ? null
+                              : () => _updateSetValues(
+                                  exerciseId: exercise.id,
+                                  setIndex: sIdx,
+                                  completed: !s.completed,
+                                  exerciseRestSeconds: exercise.restSeconds,
+                                ),
                           borderRadius: BorderRadius.circular(10),
                           child: Container(
                             width: 40,
@@ -999,7 +1299,9 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton.icon(
-                    onPressed: () => _saveExerciseProgress(exercise),
+                    onPressed: _workoutSession?.endedAt != null
+                        ? null
+                        : () => _saveExerciseProgress(exercise),
                     icon: const Icon(Icons.save_outlined, size: 18),
                     label: const Text('GUARDAR AVANCE'),
                   ),
@@ -1176,7 +1478,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
     );
   }
 
-  /// Pestaña 3: Selección de reservas por día, aforo 15 y regla 3h.
+  /// Pestaña 3: Selección de reservas por día, aforo 12 y regla 3h.
   Widget _buildScheduleTab() {
     final selectedDay = _selectedBookingDay;
     final holidayName = _holidayNameFor(selectedDay);
@@ -1310,10 +1612,17 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
                     final slot = slots[idx];
                     final bookedCount = _slotBookingCounts[slot.id] ?? 0;
                     final isMine = _myBookedSlotIds.contains(slot.id);
-                    final isFull = !GymSchedule.hasAvailableSpot(
-                      currentReservedCount: bookedCount,
-                      maxCapacity: slot.maxCapacity,
-                    );
+                    final isSuspended =
+                        _suspendedClassIds.contains(
+                          GymSchedule.dateKey(selectedDay),
+                        ) ||
+                        _suspendedClassIds.contains(slot.id);
+                    final isFull =
+                        !GymSchedule.hasAvailableSpot(
+                          currentReservedCount: bookedCount,
+                          maxCapacity: slot.maxCapacity,
+                        ) ||
+                        (isSuspended && !isMine);
                     final canCancelNow = GymSchedule.canCancelBooking(
                       bookingDate: selectedDay,
                       slot: slot,
@@ -1336,7 +1645,9 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
                                   ),
                                   const SizedBox(height: 4),
                                   Text(
-                                    'Aforo: $bookedCount / ${slot.maxCapacity} personas (${slot.durationMinutes} min)',
+                                    isSuspended
+                                        ? 'CLASE SUSPENDIDA'
+                                        : 'Aforo: $bookedCount / ${slot.maxCapacity} personas (${slot.durationMinutes} min)',
                                     style: TextStyle(
                                       fontSize: 12.5,
                                       color: isFull
@@ -1378,11 +1689,17 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
                               )
                             else
                               ElevatedButton(
-                                onPressed: isFull
+                                onPressed: isFull || isSuspended
                                     ? null
                                     : () =>
                                           _toggleSlotBooking(selectedDay, slot),
-                                child: Text(isFull ? 'LLENO' : 'RESERVAR'),
+                                child: Text(
+                                  isSuspended
+                                      ? 'SUSPENDIDO'
+                                      : isFull
+                                      ? 'LLENO'
+                                      : 'RESERVAR',
+                                ),
                               ),
                           ],
                         ),
@@ -1396,51 +1713,86 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
   }
 }
 
-/// Control compacto con botones `-` y `+` para ajustar kilos o repeticiones.
-class _NumberAdjustBox extends StatelessWidget {
+class _WorkoutNumberField extends StatefulWidget {
   final String label;
-  final String valueText;
-  final VoidCallback onDecrement;
-  final VoidCallback onIncrement;
+  final double value;
+  final bool decimal;
+  final bool enabled;
+  final double maxValue;
+  final ValueChanged<double> onChanged;
 
-  const _NumberAdjustBox({
+  const _WorkoutNumberField({
     required this.label,
-    required this.valueText,
-    required this.onDecrement,
-    required this.onIncrement,
+    required this.value,
+    required this.decimal,
+    required this.enabled,
+    required this.maxValue,
+    required this.onChanged,
   });
 
   @override
+  State<_WorkoutNumberField> createState() => _WorkoutNumberFieldState();
+}
+
+class _WorkoutNumberFieldState extends State<_WorkoutNumberField> {
+  late final TextEditingController _controller;
+  late final FocusNode _focusNode;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: _formatValue(widget.value));
+    _focusNode = FocusNode();
+  }
+
+  @override
+  void didUpdateWidget(covariant _WorkoutNumberField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_focusNode.hasFocus && oldWidget.value != widget.value) {
+      _controller.text = _formatValue(widget.value);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  String _formatValue(double value) =>
+      widget.decimal ? value.toStringAsFixed(1) : value.toInt().toString();
+
+  @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 40,
-      decoration: BoxDecoration(
-        color: AppTheme.backgroundBlack,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: AppTheme.borderDark),
+    return TextField(
+      controller: _controller,
+      focusNode: _focusNode,
+      enabled: widget.enabled,
+      keyboardType: TextInputType.numberWithOptions(decimal: widget.decimal),
+      inputFormatters: [
+        FilteringTextInputFormatter.allow(
+          widget.decimal ? RegExp(r'^\d*\.?\d{0,1}') : RegExp(r'^\d*'),
+        ),
+      ],
+      onChanged: (text) {
+        final value = double.tryParse(text);
+        if (value != null && value >= 0 && value <= widget.maxValue) {
+          widget.onChanged(value);
+        }
+      },
+      textAlign: TextAlign.center,
+      decoration: InputDecoration(
+        labelText: widget.label,
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+        suffixText: widget.label == 'KG' ? 'kg' : null,
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          InkWell(
-            onTap: onDecrement,
-            child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 6),
-              child: Icon(Icons.remove, size: 16, color: AppTheme.textMuted),
-            ),
-          ),
-          Text(
-            '$valueText $label',
-            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-          ),
-          InkWell(
-            onTap: onIncrement,
-            child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 6),
-              child: Icon(Icons.add, size: 16, color: AppTheme.acidLime),
-            ),
-          ),
-        ],
+      style: const TextStyle(
+        fontSize: 13,
+        fontWeight: FontWeight.w700,
+        color: AppTheme.textWhite,
       ),
     );
   }

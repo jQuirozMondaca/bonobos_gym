@@ -1,3 +1,4 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/constants/gym_schedule.dart';
@@ -54,7 +55,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   late DateTime _selectedBookingDate;
   int _dailyBookingsRequestId = 0;
   int _selectedAdminTab = 0;
-  String _noticeRecipientId = 'todos';
+  bool _noticeToEveryone = true;
+  GymUserModel? _selectedNoticeStudent;
 
   // Controladores del formulario para asignar ejercicios
   final _formKey = GlobalKey<FormState>();
@@ -101,9 +103,12 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       setState(() {
         _students = students;
         _selectedStudent = students.isNotEmpty ? students.first : null;
-        if (_noticeRecipientId != 'todos' &&
-            !students.any((student) => student.uid == _noticeRecipientId)) {
-          _noticeRecipientId = 'todos';
+        final selectedNoticeStudent = _selectedNoticeStudent;
+        if (selectedNoticeStudent != null &&
+            !students.any(
+              (student) => student.uid == selectedNoticeStudent.uid,
+            )) {
+          _selectedNoticeStudent = null;
         }
         _loadingStudents = false;
       });
@@ -126,7 +131,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       setState(() => _bookingMigrationError = null);
     } catch (error) {
       if (!mounted) return;
-      setState(() => _bookingMigrationError = error.toString());
+      setState(() => _bookingMigrationError = _errorMessage(error));
     }
   }
 
@@ -190,7 +195,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
         _dailyBookings = [];
         _dailySlotCapacities = {};
         _loadingDailyBookings = false;
-        _dailyBookingsError = error.toString();
+        _dailyBookingsError = _errorMessage(error);
       });
     }
   }
@@ -222,7 +227,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: AppTheme.dangerRed,
-          content: Text('No se pudo cambiar el aforo: $error'),
+          content: Text('No se pudo cambiar el aforo: ${_errorMessage(error)}'),
         ),
       );
     } finally {
@@ -233,14 +238,22 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   Future<void> _sendNotice() async {
     final message = _noticeMessageController.text.trim();
     if (message.isEmpty || _sendingNotice) return;
+    final recipientId = _noticeToEveryone
+        ? 'todos'
+        : _selectedNoticeStudent?.uid;
+    if (recipientId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Busca y selecciona un socio antes de enviar.'),
+        ),
+      );
+      return;
+    }
     setState(() => _sendingNotice = true);
     try {
       await widget.gymDataService.sendMemberNotice(
         message: message,
-        recipientId:
-            _students.any((student) => student.uid == _noticeRecipientId)
-            ? _noticeRecipientId
-            : 'todos',
+        recipientId: recipientId,
         author: widget.adminUser.displayName,
       );
       if (!mounted) return;
@@ -252,7 +265,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: AppTheme.dangerRed,
-          content: Text('No se pudo enviar el aviso: $error'),
+          content: Text('No se pudo enviar el aviso: ${_errorMessage(error)}'),
         ),
       );
     } finally {
@@ -260,10 +273,35 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     }
   }
 
-  Widget _buildInfoTab() {
-    final selectedRecipientExists = _students.any(
-      (student) => student.uid == _noticeRecipientId,
+  String _errorMessage(Object error) {
+    if (error is FirebaseException && error.code == 'permission-denied') {
+      return 'Firestore denegó el acceso. Verifica que el rol del usuario sea '
+          'admin, coach o entrenador y que las reglas estén desplegadas en el '
+          'mismo proyecto Firebase de la aplicación.';
+    }
+    return error.toString();
+  }
+
+  Future<void> _chooseNoticeStudent() async {
+    if (_students.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No hay socios para seleccionar.')),
+      );
+      return;
+    }
+
+    final student = await showDialog<GymUserModel>(
+      context: context,
+      builder: (_) => _StudentRecipientDialog(students: _students),
     );
+    if (student == null || !mounted) return;
+    setState(() {
+      _selectedNoticeStudent = student;
+      _noticeToEveryone = false;
+    });
+  }
+
+  Widget _buildInfoTab() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -277,33 +315,53 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
           style: TextStyle(color: AppTheme.textMuted),
         ),
         const SizedBox(height: 16),
-        DropdownButtonFormField<String>(
-          initialValue: _noticeRecipientId == 'todos' || selectedRecipientExists
-              ? _noticeRecipientId
-              : 'todos',
-          dropdownColor: AppTheme.surfaceDark,
-          decoration: const InputDecoration(labelText: 'Destinatario'),
-          items: [
-            const DropdownMenuItem(
-              value: 'todos',
-              child: Text('Todo el grupo'),
+        Text(
+          '¿A quién va dirigido?',
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          children: [
+            ChoiceChip(
+              avatar: const Icon(Icons.groups_outlined, size: 18),
+              label: const Text('Todo el grupo'),
+              selected: _noticeToEveryone,
+              selectedColor: AppTheme.acidLime,
+              onSelected: (_) => setState(() => _noticeToEveryone = true),
             ),
-            ..._students.map(
-              (student) => DropdownMenuItem(
-                value: student.uid,
-                child: Text(
-                  '${student.displayName} · ${student.email}',
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
+            ChoiceChip(
+              avatar: const Icon(Icons.person_search_outlined, size: 18),
+              label: const Text('Socio específico'),
+              selected: !_noticeToEveryone,
+              selectedColor: AppTheme.acidLime,
+              onSelected: (_) => setState(() => _noticeToEveryone = false),
             ),
           ],
-          onChanged: (recipientId) {
-            if (recipientId != null) {
-              setState(() => _noticeRecipientId = recipientId);
-            }
-          },
         ),
+        if (!_noticeToEveryone) ...[
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: _chooseNoticeStudent,
+            icon: const Icon(Icons.search),
+            label: Text(
+              _selectedNoticeStudent == null
+                  ? 'BUSCAR Y SELECCIONAR SOCIO'
+                  : '${_selectedNoticeStudent!.displayName} · CAMBIAR',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (_selectedNoticeStudent != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                _selectedNoticeStudent!.email,
+                style: const TextStyle(color: AppTheme.textMuted),
+              ),
+            ),
+        ],
         const SizedBox(height: 14),
         TextField(
           controller: _noticeMessageController,
@@ -1377,6 +1435,88 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _StudentRecipientDialog extends StatefulWidget {
+  final List<GymUserModel> students;
+
+  const _StudentRecipientDialog({required this.students});
+
+  @override
+  State<_StudentRecipientDialog> createState() =>
+      _StudentRecipientDialogState();
+}
+
+class _StudentRecipientDialogState extends State<_StudentRecipientDialog> {
+  final TextEditingController _searchController = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final query = _searchController.text.trim().toLowerCase();
+    final filteredStudents = widget.students.where((student) {
+      return student.displayName.toLowerCase().contains(query) ||
+          student.email.toLowerCase().contains(query);
+    }).toList();
+    final dialogHeight = (MediaQuery.sizeOf(context).height * 0.5)
+        .clamp(200.0, 360.0)
+        .toDouble();
+
+    return AlertDialog(
+      title: const Text('Seleccionar socio'),
+      content: SizedBox(
+        width: 420,
+        height: dialogHeight,
+        child: Column(
+          children: [
+            TextField(
+              controller: _searchController,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Buscar por nombre o correo',
+                prefixIcon: Icon(Icons.search),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: filteredStudents.isEmpty
+                  ? const Center(child: Text('No se encontraron socios.'))
+                  : ListView.builder(
+                      itemCount: filteredStudents.length,
+                      itemBuilder: (context, index) {
+                        final student = filteredStudents[index];
+                        return ListTile(
+                          leading: const CircleAvatar(
+                            child: Icon(Icons.person_outline),
+                          ),
+                          title: Text(student.displayName),
+                          subtitle: Text(
+                            student.email,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: () => Navigator.of(context).pop(student),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('CANCELAR'),
+        ),
+      ],
     );
   }
 }

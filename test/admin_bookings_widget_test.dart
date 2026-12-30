@@ -153,6 +153,83 @@ void main() {
     expect(gymDataService.sentNotice, 'todos:El gimnasio abrirá más tarde.');
   });
 
+  testWidgets('individual notices require a searchable member selection', (
+    WidgetTester tester,
+  ) async {
+    final storage = LocalStorageService();
+    final student = GymUserModel(
+      uid: 'student-1',
+      email: 'camila@example.com',
+      displayName: 'Camila Socia',
+    );
+    final gymDataService = _AdminGymDataService(
+      storage,
+      students: [student],
+      bookings: const [],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AdminHomeScreen(
+          adminUser: const GymUserModel(
+            uid: 'coach-1',
+            email: 'coach@example.com',
+            displayName: 'Coach',
+            role: UserRole.coach,
+          ),
+          authService: AuthService(storage),
+          gymDataService: gymDataService,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Info'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Socio específico'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField && widget.decoration?.labelText == 'Mensaje',
+      ),
+      'Aviso personal',
+    );
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('ENVIAR AVISO'));
+    await tester.tap(find.text('ENVIAR AVISO'));
+    await tester.pumpAndSettle();
+    expect(gymDataService.sentNotice, isNull);
+    expect(
+      find.text('Busca y selecciona un socio antes de enviar.'),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('BUSCAR Y SELECCIONAR SOCIO'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField &&
+            widget.decoration?.labelText == 'Buscar por nombre o correo',
+      ),
+      'camila@',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Camila Socia'), findsOneWidget);
+    await tester.tap(find.text('Camila Socia'));
+    await tester.pumpAndSettle();
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('ENVIAR AVISO'));
+    await tester.tap(find.text('ENVIAR AVISO'));
+    await tester.pumpAndSettle();
+
+    expect(gymDataService.sentNotice, 'student-1:Aviso personal');
+  });
+
   testWidgets('admin sees student reservations for the selected day', (
     WidgetTester tester,
   ) async {

@@ -49,7 +49,9 @@ debe revisar el diff y confirmar el proyecto antes de ejecutar ese comando.
 Para habilitar el panel, cambia manualmente `users/{uid}.role` a `admin` o
 `coach` desde Firebase Console. También se reconoce el valor histórico
 `entrenador`. Las reglas no permiten que un usuario se asigne esos roles desde
-la aplicación.
+la aplicación. Después de actualizar la aplicación, vuelve a desplegar las
+reglas al mismo proyecto Firebase; el código cliente no actualiza las reglas
+remotas automáticamente.
 
 En la ficha de socios, el administrador puede asignar o quitar el plan
 contratado. Solo puede eliminar socios sin reservas ni registros de

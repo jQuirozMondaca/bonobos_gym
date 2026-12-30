@@ -16,6 +16,8 @@ class _AdminGymDataService extends GymDataService {
   String? savedMembershipPlan;
   String? deletedStudentUid;
   final Set<String> suspendedClassIds = {};
+  final Map<String, int> capacities = {};
+  String? sentNotice;
 
   _AdminGymDataService(
     super.localStorage, {
@@ -78,9 +80,79 @@ class _AdminGymDataService extends GymDataService {
       suspendedClassIds.remove(id);
     }
   }
+
+  @override
+  Future<Map<String, int>> getBookingCapacitiesForSlots(
+    List<String> slotIds,
+  ) async => {
+    for (final id in slotIds)
+      id: capacities[id] ?? GymSchedule.maxCapacityPerBlock,
+  };
+
+  @override
+  Future<void> setBookingSlotCapacity({
+    required String slotId,
+    required int maxCapacity,
+  }) async {
+    capacities[slotId] = maxCapacity;
+  }
+
+  @override
+  Future<void> sendMemberNotice({
+    required String message,
+    required String recipientId,
+    required String author,
+  }) async {
+    sentNotice = '$recipientId:$message';
+  }
 }
 
 void main() {
+  testWidgets('coach can edit capacity and send a broadcast notice', (
+    WidgetTester tester,
+  ) async {
+    final storage = LocalStorageService();
+    final gymDataService = _AdminGymDataService(
+      storage,
+      students: const [],
+      bookings: const [],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AdminHomeScreen(
+          adminUser: const GymUserModel(
+            uid: 'coach-1',
+            email: 'coach@example.com',
+            displayName: 'Coach',
+            role: UserRole.coach,
+          ),
+          authService: AuthService(storage),
+          gymDataService: gymDataService,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final firstCapacitySlot = GymSchedule.getSlotsForDate(DateTime.now()).first;
+    final increaseButton = find.byTooltip('Aumentar aforo').first;
+    await tester.ensureVisible(increaseButton);
+    await tester.tap(increaseButton);
+    await tester.pumpAndSettle();
+    expect(gymDataService.capacities[firstCapacitySlot.id], 13);
+
+    await tester.tap(find.text('Info'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextField),
+      'El gimnasio abrirá más tarde.',
+    );
+    await tester.tap(find.text('ENVIAR AVISO'));
+    await tester.pumpAndSettle();
+
+    expect(gymDataService.sentNotice, 'todos:El gimnasio abrirá más tarde.');
+  });
+
   testWidgets('admin sees student reservations for the selected day', (
     WidgetTester tester,
   ) async {
@@ -171,6 +243,42 @@ void main() {
 
     expect(gymDataService.deletedStudentUid, student.uid);
     expect(find.text('Aún no hay socios registrados.'), findsOneWidget);
+  });
+
+  testWidgets('admin sees an empty state when there are no reservations', (
+    WidgetTester tester,
+  ) async {
+    final localStorage = LocalStorageService();
+    final gymDataService = _AdminGymDataService(
+      localStorage,
+      students: const [],
+      bookings: const [],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AdminHomeScreen(
+          adminUser: const GymUserModel(
+            uid: 'admin-1',
+            email: 'admin@example.com',
+            displayName: 'Coach',
+            role: UserRole.admin,
+          ),
+          authService: AuthService(localStorage),
+          gymDataService: gymDataService,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('No hay alumnos con horas reservadas para este día.'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('No se pudieron cargar las reservas'),
+      findsNothing,
+    );
   });
 
   testWidgets('admin cannot delete a member with activity', (

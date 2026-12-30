@@ -1,5 +1,5 @@
 /// Roles disponibles dentro de la aplicación de Bonobos Gym.
-enum UserRole { student, admin }
+enum UserRole { student, admin, coach }
 
 /// Modelo que representa a un usuario autenticado (alumno o administrador/coach).
 class GymUserModel {
@@ -28,6 +28,7 @@ class GymUserModel {
   });
 
   bool get isAdmin => role == UserRole.admin;
+  bool get isCoach => role == UserRole.admin || role == UserRole.coach;
 
   int? get age {
     final date = birthDate;
@@ -44,12 +45,17 @@ class GymUserModel {
 
   /// Convierte el rol de enum a texto para guardar en Firestore o almacenamiento local.
   static String _roleToString(UserRole role) {
-    return role == UserRole.admin ? 'admin' : 'student';
+    return switch (role) {
+      UserRole.admin => 'admin',
+      UserRole.coach => 'coach',
+      UserRole.student => 'student',
+    };
   }
 
   /// Convierte un texto desde Firestore o almacenamiento local al enum UserRole.
   static UserRole _roleFromString(String? value) {
     if (value == 'admin') return UserRole.admin;
+    if (value == 'coach' || value == 'entrenador') return UserRole.coach;
     return UserRole.student;
   }
 

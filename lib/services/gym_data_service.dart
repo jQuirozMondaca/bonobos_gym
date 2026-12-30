@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../core/constants/gym_schedule.dart';
 import '../models/booking_model.dart';
+import '../models/member_notice_model.dart';
 import '../models/user_model.dart';
 import '../models/workout_models.dart';
 import 'local_storage_service.dart';
@@ -93,8 +94,13 @@ class GymDataService {
   Future<void> saveWorkoutDraft(WorkoutProgressLogModel log) =>
       _localStorage.saveWorkoutLog(log.copyWith(isSynced: false));
 
-  Future<void> cacheAssignedExercises(List<AssignedExerciseModel> exercises) =>
-      _localStorage.saveAssignedExercises(exercises);
+  Future<void> cacheAssignedExercises(
+    List<AssignedExerciseModel> exercises, {
+    String? studentUid,
+  }) => _localStorage.saveAssignedExercises(
+    exercises,
+    studentUid: studentUid ?? exercises.firstOrNull?.studentUid,
+  );
 
   Future<void> saveWorkoutSession(WorkoutSessionModel session) =>
       _localStorage.saveWorkoutSession(session);
@@ -115,11 +121,8 @@ class GymDataService {
           .map((d) => AssignedExerciseModel.fromMap(d.data(), fallbackId: d.id))
           .toList();
 
-      if (items.isNotEmpty) {
-        await _localStorage.saveAssignedExercises(items);
-        return items;
-      }
-      return _localStorage.getAssignedExercises(studentUid: studentUid);
+      await _localStorage.saveAssignedExercises(items, studentUid: studentUid);
+      return items;
     } on FirebaseException catch (error) {
       if (!_isNetworkError(error)) rethrow;
       return _localStorage.getAssignedExercises(studentUid: studentUid);
@@ -173,6 +176,59 @@ class GymDataService {
     return students;
   }
 
+  Future<void> sendMemberNotice({
+    required String message,
+    required String recipientId,
+    required String author,
+  }) async {
+    final normalizedMessage = message.trim();
+    if (normalizedMessage.isEmpty || normalizedMessage.length > 2000) {
+      throw ArgumentError('El aviso debe tener entre 1 y 2000 caracteres.');
+    }
+    await _firestore.collection('avisos').add({
+      'mensaje': normalizedMessage,
+      'destinatarioId': recipientId,
+      'fecha': FieldValue.serverTimestamp(),
+      'autor': author,
+      'leido': false,
+    });
+  }
+
+  Stream<List<MemberNoticeModel>> watchNoticesForStudent(String studentUid) {
+    return _firestore
+        .collection('avisos')
+        .where('destinatarioId', whereIn: [studentUid, 'todos'])
+        .snapshots()
+        .asyncMap((snapshot) async {
+          final unreadNotices = <MemberNoticeModel>[];
+          for (final document in snapshot.docs) {
+            final receipt = await document.reference
+                .collection('lecturas')
+                .doc(studentUid)
+                .get();
+            if (receipt.data()?['leido'] != true) {
+              unreadNotices.add(
+                MemberNoticeModel.fromMap(document.id, document.data()),
+              );
+            }
+          }
+          unreadNotices.sort((a, b) => a.sentAt.compareTo(b.sentAt));
+          return unreadNotices;
+        });
+  }
+
+  Future<void> markNoticeAsRead({
+    required String noticeId,
+    required String studentUid,
+  }) async {
+    await _firestore
+        .collection('avisos')
+        .doc(noticeId)
+        .collection('lecturas')
+        .doc(studentUid)
+        .set({'leido': true, 'fecha': FieldValue.serverTimestamp()});
+  }
+
   Future<void> updateStudentMembershipPlan({
     required String studentUid,
     required String? membershipPlan,
@@ -199,6 +255,7 @@ class GymDataService {
         .doc(studentUid);
     await deletedUserRef.set({'deletedAt': FieldValue.serverTimestamp()});
 
+    var userDeletionAttempted = false;
     try {
       final bookings = await _firestore
           .collection('bookings')
@@ -215,10 +272,30 @@ class GymDataService {
         throw const MemberHasActivityException();
       }
 
+      userDeletionAttempted = true;
       await userRef.delete();
     } on MemberHasActivityException {
       rethrow;
     } catch (error) {
+      final deletionWasDenied =
+          userDeletionAttempted &&
+          error is FirebaseException &&
+          error.code == 'permission-denied';
+      if (!userDeletionAttempted || deletionWasDenied) {
+        try {
+          await deletedUserRef.delete();
+        } catch (rollbackError) {
+          throw StateError(
+            'No se pudo eliminar al socio ni quitar la marca de bloqueo. '
+            'Error: $error. Error al revertir: $rollbackError',
+          );
+        }
+        throw StateError(
+          'No se pudo eliminar al socio; se quitó la marca de bloqueo. '
+          'Detalle: $error',
+        );
+      }
+
       throw StateError(
         'No se pudo finalizar el borrado; la ficha quedó bloqueada preventivamente. '
         'Reintenta cuando haya conexión. Detalle: $error',
@@ -402,6 +479,59 @@ class GymDataService {
     return counts;
   }
 
+  Future<Map<String, int>> getBookingCapacitiesForSlots(
+    List<String> slotIds,
+  ) async {
+    final capacities = {
+      for (final slotId in slotIds.toSet())
+        slotId: GymSchedule.maxCapacityPerBlock,
+    };
+    final ids = capacities.keys.toList();
+    try {
+      for (var start = 0; start < ids.length; start += 10) {
+        final snapshot = await _firestore
+            .collection('booking_slot_capacities')
+            .where(
+              FieldPath.documentId,
+              whereIn: ids.skip(start).take(10).toList(),
+            )
+            .get();
+        for (final document in snapshot.docs) {
+          final maxCapacity = document.data()['maxCapacity'];
+          if (maxCapacity is num && maxCapacity > 0) {
+            capacities[document.id] = maxCapacity.toInt();
+          }
+        }
+      }
+    } on FirebaseException catch (error) {
+      if (!_isNetworkError(error)) rethrow;
+    }
+    return capacities;
+  }
+
+  Future<void> setBookingSlotCapacity({
+    required String slotId,
+    required int maxCapacity,
+  }) async {
+    if (maxCapacity < 1 || maxCapacity > 100) {
+      throw ArgumentError.value(maxCapacity, 'maxCapacity', 'Debe ser 1-100.');
+    }
+    final countSnapshot = await _firestore
+        .collection('booking_slot_counts')
+        .doc(slotId)
+        .get();
+    final reservedCount =
+        (countSnapshot.data()?['reservedCount'] as num?)?.toInt() ?? 0;
+    if (maxCapacity < reservedCount) {
+      throw StateError(
+        'El aforo no puede quedar por debajo de las $reservedCount reservas existentes.',
+      );
+    }
+    await _firestore.collection('booking_slot_capacities').doc(slotId).set({
+      'maxCapacity': maxCapacity,
+    });
+  }
+
   Future<void> initializeLegacyBookingCounts() async {
     final migrationRef = _firestore
         .collection('app_metadata')
@@ -507,10 +637,14 @@ class GymDataService {
     final slotRef = _firestore
         .collection('booking_slot_counts')
         .doc(booking.slotId);
+    final capacityRef = _firestore
+        .collection('booking_slot_capacities')
+        .doc(booking.slotId);
 
     return _firestore.runTransaction((transaction) async {
       final bookingSnapshot = await transaction.get(bookingRef);
       final countSnapshot = await transaction.get(slotRef);
+      final capacitySnapshot = await transaction.get(capacityRef);
       final dateKey = GymSchedule.dateKey(booking.bookingDate);
       final slotSuspension = await transaction.get(
         _firestore.collection('suspended_classes').doc(booking.slotId),
@@ -520,6 +654,9 @@ class GymDataService {
       );
       final savedCount =
           (countSnapshot.data()?['reservedCount'] as num?)?.toInt() ?? 0;
+      final maxCapacity =
+          (capacitySnapshot.data()?['maxCapacity'] as num?)?.toInt() ??
+          GymSchedule.maxCapacityPerBlock;
 
       if (slotSuspension.exists || dateSuspension.exists) {
         throw const SlotSuspendedException();
@@ -537,7 +674,7 @@ class GymDataService {
 
       if (!GymSchedule.hasAvailableSpot(
         currentReservedCount: savedCount,
-        maxCapacity: GymSchedule.maxCapacityPerBlock,
+        maxCapacity: maxCapacity,
       )) {
         throw const BookingCapacityExceededException();
       }

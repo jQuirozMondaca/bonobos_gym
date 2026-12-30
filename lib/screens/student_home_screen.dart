@@ -7,12 +7,14 @@ import 'package:flutter/services.dart';
 import '../core/constants/gym_schedule.dart';
 import '../core/theme/app_theme.dart';
 import '../models/booking_model.dart';
+import '../models/member_notice_model.dart';
 import '../models/user_model.dart';
 import '../models/workout_models.dart';
 import '../services/alarm_sound_player.dart';
 import '../services/auth_service.dart';
 import '../services/chile_holiday_service.dart';
 import '../services/gym_data_service.dart';
+import '../services/push_notification_service.dart';
 import '../services/rest_timer_countdown.dart';
 import '../services/rest_timer_notification_service.dart';
 import '../widgets/brand_widgets.dart';
@@ -31,6 +33,7 @@ class StudentHomeScreen extends StatefulWidget {
   final GymDataService gymDataService;
   final ChileHolidayService holidayService;
   final RestTimerNotificationService timerNotificationService;
+  final PushNotificationService? pushNotificationService;
 
   const StudentHomeScreen({
     super.key,
@@ -39,6 +42,7 @@ class StudentHomeScreen extends StatefulWidget {
     required this.gymDataService,
     required this.holidayService,
     required this.timerNotificationService,
+    this.pushNotificationService,
   });
 
   @override
@@ -68,6 +72,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
 
   // --- Estado del Cronómetro de Descanso ---
   Timer? _restTimer;
+  Timer? _dayChangeTimer;
   DateTime? _timerDeadline;
   int _selectedPresetSeconds = 120;
   int _remainingSeconds = 120;
@@ -86,14 +91,29 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
   final Map<String, int> _slotBookingCounts = {};
   final Set<String> _myBookedSlotIds = {};
   final Set<String> _suspendedClassIds = {};
+  final Map<String, int> _slotCapacities = {};
+  StreamSubscription<List<MemberNoticeModel>>? _noticeSubscription;
+  final Set<String> _handledNoticeIds = {};
+  DateTime _routineDate = DateTime.now();
+  int _routineLoadRequestId = 0;
+  String? _noticeError;
+  bool _showingNotice = false;
+  List<MemberNoticeModel> _pendingNotices = [];
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _initWeekDays();
+    _routineDate = _dateOnly(DateTime.now());
+    _dayChangeTimer = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => _refreshRoutineForCurrentDate(),
+    );
     unawaited(_loadHolidays());
     _listenForAssignedExercises();
+    _listenForNotices();
+    unawaited(_initializePushNotifications());
     _loadInitialData();
   }
 
@@ -101,6 +121,8 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _exerciseSubscription?.cancel();
+    _noticeSubscription?.cancel();
+    _dayChangeTimer?.cancel();
     _restTimer?.cancel();
     unawaited(_cancelTimerNotification());
     _alarmPlayer.dispose();
@@ -116,6 +138,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
     }
 
     if (state == AppLifecycleState.resumed) {
+      _refreshRoutineForCurrentDate();
       final notificationWillHaveAlerted =
           _wasInBackgroundDuringTimer && _backgroundNotificationIsExact;
       _wasInBackgroundDuringTimer = false;
@@ -123,6 +146,107 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
         notificationWillHaveAlerted: notificationWillHaveAlerted,
       );
     }
+  }
+
+  DateTime _dateOnly(DateTime date) =>
+      DateTime(date.year, date.month, date.day);
+
+  void _refreshRoutineForCurrentDate() {
+    final today = _dateOnly(DateTime.now());
+    if (GymSchedule.dateKey(today) == GymSchedule.dateKey(_routineDate)) {
+      return;
+    }
+
+    _routineDate = today;
+    _weekDays = List.generate(7, (index) => today.add(Duration(days: index)));
+    setState(() {
+      _exercises = [];
+      _sessionSetsByExercise.clear();
+      _savedLogsByExercise.clear();
+      _workoutSession = null;
+      _loadingExercises = true;
+    });
+    unawaited(_loadHolidays());
+    unawaited(_loadInitialData());
+  }
+
+  Future<void> _initializePushNotifications() async {
+    final service = widget.pushNotificationService;
+    if (service == null) return;
+    try {
+      await service.initializeForStudent(widget.user.uid);
+    } catch (error) {
+      if (mounted) setState(() => _noticeError = error.toString());
+    }
+  }
+
+  void _listenForNotices() {
+    _noticeSubscription = widget.gymDataService
+        .watchNoticesForStudent(widget.user.uid)
+        .listen(
+          (notices) {
+            if (!mounted) return;
+            setState(() {
+              _pendingNotices = notices;
+              _noticeError = null;
+            });
+            _showNextNotice();
+          },
+          onError: (Object error) {
+            if (mounted) setState(() => _noticeError = error.toString());
+          },
+        );
+  }
+
+  void _showNextNotice() {
+    if (!mounted || _showingNotice) return;
+    MemberNoticeModel? nextNotice;
+    for (final notice in _pendingNotices) {
+      if (_handledNoticeIds.add(notice.id)) {
+        nextNotice = notice;
+        break;
+      }
+    }
+    if (nextNotice == null) return;
+
+    _showingNotice = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Aviso del entrenador'),
+          content: SingleChildScrollView(child: Text(nextNotice!.message)),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                try {
+                  await widget.gymDataService.markNoticeAsRead(
+                    noticeId: nextNotice!.id,
+                    studentUid: widget.user.uid,
+                  );
+                  if (dialogContext.mounted) {
+                    Navigator.of(dialogContext).pop();
+                  }
+                } catch (error) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('No se pudo marcar el aviso: $error'),
+                      ),
+                    );
+                  }
+                }
+              },
+              child: const Text('ENTENDIDO'),
+            ),
+          ],
+        ),
+      );
+      _showingNotice = false;
+      _showNextNotice();
+    });
   }
 
   /// Genera 7 días consecutivos a partir de hoy para mostrar "Lun 26", "Mar 27", etc.
@@ -196,10 +320,22 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
 
   /// Carga ejercicios asignados, intenta sincronizar pendientes y prepara series base.
   Future<void> _loadInitialData() async {
-    if (mounted) setState(() => _loadingExercises = true);
+    final requestId = ++_routineLoadRequestId;
+    final today = _dateOnly(DateTime.now());
+    if (mounted) {
+      setState(() {
+        _loadingExercises = true;
+        _exercises = [];
+        _sessionSetsByExercise.clear();
+        _savedLogsByExercise.clear();
+        _workoutSession = null;
+        _exerciseStreamError = null;
+      });
+    }
 
     List<AssignedExerciseModel> loaded = [];
     String? loadError;
+    String? routineError;
     try {
       await widget.gymDataService.syncPendingBookings();
     } catch (error) {
@@ -213,11 +349,15 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
       );
     } catch (error) {
       loadError ??= error.toString();
+      routineError = error.toString();
     }
 
-    final exercisesToUse = loaded.isNotEmpty
-        ? loaded
-        : _defaultStarterExercises(widget.user.uid);
+    final todayKey = GymSchedule.dateKey(today);
+    final exercisesToUse = loaded
+        .where(
+          (exercise) => GymSchedule.dateKey(exercise.assignedDate) == todayKey,
+        )
+        .toList();
     List<WorkoutProgressLogModel> savedLogs = [];
     try {
       savedLogs = await widget.gymDataService.getStudentProgressLogs(
@@ -225,19 +365,19 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
       );
     } catch (error) {
       loadError ??= error.toString();
+      routineError ??= error.toString();
     }
 
-    final today = DateTime.now();
-    final todayKey = GymSchedule.dateKey(today);
     final dailyLogs = savedLogs
         .where((log) => GymSchedule.dateKey(log.date) == todayKey)
         .toList();
     final dailyLogsByExercise = {
       for (final log in dailyLogs) log.exerciseId: log,
     };
+    final sessionSets = <String, List<SetLogEntry>>{};
     for (final ex in exercisesToUse) {
       final dailyLog = dailyLogsByExercise[ex.id];
-      _sessionSetsByExercise[ex.id] = List.generate(
+      sessionSets[ex.id] = List.generate(
         _setsPerExercise,
         (index) => SetLogEntry(
           setNumber: index + 1,
@@ -266,10 +406,18 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
         .map((log) => log.sessionEndedAt)
         .whereType<DateTime>()
         .firstOrNull;
-    if (!mounted) return;
+    if (!mounted || requestId != _routineLoadRequestId) return;
+    if (GymSchedule.dateKey(DateTime.now()) != todayKey) {
+      _refreshRoutineForCurrentDate();
+      return;
+    }
     setState(() {
       _exercises = exercisesToUse;
       _allProgressLogs = savedLogs;
+      _sessionSetsByExercise
+        ..clear()
+        ..addAll(sessionSets);
+      _savedLogsByExercise.clear();
       _workoutSession =
           savedSession ??
           (logStartedAt == null
@@ -281,8 +429,11 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
                   endedAt: logEndedAt,
                 ));
       _loadingExercises = false;
+      _exerciseStreamError = routineError;
       for (final log in savedLogs) {
-        _savedLogsByExercise.putIfAbsent(log.exerciseId, () => log);
+        if (GymSchedule.dateKey(log.date) == todayKey) {
+          _savedLogsByExercise.putIfAbsent(log.exerciseId, () => log);
+        }
       }
     });
     await _loadBookings();
@@ -295,9 +446,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
     _exerciseSubscription = widget.gymDataService
         .watchExercisesForStudent(widget.user.uid)
         .listen(
-          (items) {
-            if (items.isNotEmpty) unawaited(_applyAssignedExercises(items));
-          },
+          (items) => unawaited(_applyAssignedExercises(items)),
           onError: (Object error) {
             if (!mounted) return;
             setState(() => _exerciseStreamError = error.toString());
@@ -306,14 +455,24 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
   }
 
   Future<void> _applyAssignedExercises(
-    List<AssignedExerciseModel> exercises,
+    List<AssignedExerciseModel> assignedExercises,
   ) async {
+    String? cacheError;
     try {
-      await widget.gymDataService.cacheAssignedExercises(exercises);
+      await widget.gymDataService.cacheAssignedExercises(
+        assignedExercises,
+        studentUid: widget.user.uid,
+      );
     } catch (error) {
-      if (mounted) setState(() => _exerciseStreamError = error.toString());
+      cacheError = error.toString();
     }
     if (!mounted) return;
+    final todayKey = GymSchedule.dateKey(DateTime.now());
+    final exercises = assignedExercises
+        .where(
+          (exercise) => GymSchedule.dateKey(exercise.assignedDate) == todayKey,
+        )
+        .toList();
     setState(() {
       final existingIds = exercises.map((exercise) => exercise.id).toSet();
       _sessionSetsByExercise.removeWhere(
@@ -333,7 +492,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
         );
       }
       _exercises = exercises;
-      _exerciseStreamError = null;
+      _exerciseStreamError = cacheError;
     });
   }
 
@@ -350,6 +509,8 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
       final counts = await widget.gymDataService.getBookingCountsForSlots(
         slotIds,
       );
+      final capacities = await widget.gymDataService
+          .getBookingCapacitiesForSlots(slotIds);
       final suspended = await widget.gymDataService.getSuspendedClassesForDate(
         _selectedBookingDay,
       );
@@ -363,6 +524,9 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
         _slotBookingCounts
           ..clear()
           ..addAll(counts);
+        _slotCapacities
+          ..clear()
+          ..addAll(capacities);
         _myBookedSlotIds
           ..clear()
           ..addAll(mySlotIds);
@@ -375,48 +539,6 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
       if (!mounted) return;
       setState(() => _bookingError = error.toString());
     }
-  }
-
-  List<AssignedExerciseModel> _defaultStarterExercises(String uid) {
-    final now = DateTime.now();
-    return [
-      AssignedExerciseModel(
-        id: 'ex_press_banca',
-        studentUid: uid,
-        name: 'Press Banca Plano',
-        muscleGroup: 'Pecho',
-        targetSets: 4,
-        targetReps: '10',
-        suggestedWeightKg: 60,
-        restSeconds: 120,
-        notes: 'Controla la bajada en 2 segundos.',
-        assignedDate: now,
-      ),
-      AssignedExerciseModel(
-        id: 'ex_sentadilla',
-        studentUid: uid,
-        name: 'Sentadilla en Barra',
-        muscleGroup: 'Piernas',
-        targetSets: 4,
-        targetReps: '8',
-        suggestedWeightKg: 80,
-        restSeconds: 180,
-        notes: 'Mantén torso firme y profundidad cómoda.',
-        assignedDate: now,
-      ),
-      AssignedExerciseModel(
-        id: 'ex_remo_polea',
-        studentUid: uid,
-        name: 'Remo en Polea Baja',
-        muscleGroup: 'Espalda',
-        targetSets: 3,
-        targetReps: '12',
-        suggestedWeightKg: 50,
-        restSeconds: 90,
-        notes: 'Aprieta escápulas al final de cada repetición.',
-        assignedDate: now,
-      ),
-    ];
   }
 
   int _parseInitialReps(String targetReps) {
@@ -862,6 +984,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
   // ---------------------------------------------------------------------------
 
   Future<void> _toggleSlotBooking(DateTime day, GymTimeSlot slot) async {
+    final maxCapacity = _slotCapacities[slot.id] ?? slot.maxCapacity;
     final alreadyBooked = _myBookedSlotIds.contains(slot.id);
     if (_holidayNameFor(day) != null && !alreadyBooked) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -910,10 +1033,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
         if (!mounted) return;
         setState(() {
           _myBookedSlotIds.remove(slot.id);
-          _slotBookingCounts[slot.id] = (bookedCount - 1).clamp(
-            0,
-            slot.maxCapacity,
-          );
+          _slotBookingCounts[slot.id] = (bookedCount - 1).clamp(0, maxCapacity);
         });
         if (!synced) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -937,16 +1057,15 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
       return;
     }
 
-    // Validar aforo máximo de 12 personas
     if (!GymSchedule.hasAvailableSpot(
       currentReservedCount: bookedCount,
-      maxCapacity: slot.maxCapacity,
+      maxCapacity: maxCapacity,
     )) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           backgroundColor: AppTheme.dangerRed,
           content: Text(
-            'Bloque completo: se alcanzó el aforo máximo de 12 personas.',
+            'Bloque completo: se alcanzó el aforo máximo de $maxCapacity personas.',
           ),
         ),
       );
@@ -1096,6 +1215,46 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
       );
     }
 
+    if (_exercises.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.fitness_center,
+                size: 52,
+                color: AppTheme.acidLime,
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Aún no tienes una rutina asignada. Tu entrenador la cargará pronto.',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              if (_exerciseStreamError != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'No se pudo actualizar la rutina: $_exerciseStreamError',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: AppTheme.warningAmber),
+                ),
+              ],
+              if (_noticeError != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'Avisos push no disponibles: $_noticeError',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: AppTheme.textMuted),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
     return ListView.separated(
       padding: const EdgeInsets.all(16),
       itemCount: _exercises.length + 1,
@@ -1120,6 +1279,14 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
                   child: Text(
                     'No se pudo actualizar la rutina en vivo: $_exerciseStreamError',
                     style: const TextStyle(color: AppTheme.warningAmber),
+                  ),
+                ),
+              if (_noticeError != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    'Avisos push no disponibles: $_noticeError',
+                    style: const TextStyle(color: AppTheme.textMuted),
                   ),
                 ),
               const SizedBox(height: 10),
@@ -1611,6 +1778,8 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
                   itemBuilder: (context, idx) {
                     final slot = slots[idx];
                     final bookedCount = _slotBookingCounts[slot.id] ?? 0;
+                    final maxCapacity =
+                        _slotCapacities[slot.id] ?? slot.maxCapacity;
                     final isMine = _myBookedSlotIds.contains(slot.id);
                     final isSuspended =
                         _suspendedClassIds.contains(
@@ -1620,7 +1789,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
                     final isFull =
                         !GymSchedule.hasAvailableSpot(
                           currentReservedCount: bookedCount,
-                          maxCapacity: slot.maxCapacity,
+                          maxCapacity: maxCapacity,
                         ) ||
                         (isSuspended && !isMine);
                     final canCancelNow = GymSchedule.canCancelBooking(
@@ -1647,7 +1816,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen>
                                   Text(
                                     isSuspended
                                         ? 'CLASE SUSPENDIDA'
-                                        : 'Aforo: $bookedCount / ${slot.maxCapacity} personas (${slot.durationMinutes} min)',
+                                        : 'Aforo: $bookedCount / $maxCapacity personas (${slot.durationMinutes} min)',
                                     style: TextStyle(
                                       fontSize: 12.5,
                                       color: isFull

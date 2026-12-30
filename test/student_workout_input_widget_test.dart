@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bonobos_gym/models/booking_model.dart';
+import 'package:bonobos_gym/models/member_notice_model.dart';
 import 'package:bonobos_gym/models/user_model.dart';
 import 'package:bonobos_gym/models/workout_models.dart';
 import 'package:bonobos_gym/screens/student_home_screen.dart';
@@ -13,9 +14,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 class _WorkoutDataService extends GymDataService {
-  _WorkoutDataService(super.localStorage, this.exercise);
+  _WorkoutDataService(
+    super.localStorage,
+    this.exercise, {
+    this.noRoutine = false,
+  });
 
   final AssignedExerciseModel exercise;
+  final bool noRoutine;
   final List<WorkoutProgressLogModel> drafts = [];
   final StreamController<List<AssignedExerciseModel>> assignedExercises =
       StreamController.broadcast();
@@ -29,7 +35,7 @@ class _WorkoutDataService extends GymDataService {
   @override
   Future<List<AssignedExerciseModel>> getExercisesForStudent(
     String studentUid,
-  ) async => [exercise];
+  ) async => noRoutine ? [] : [exercise];
 
   @override
   Stream<List<AssignedExerciseModel>> watchExercisesForStudent(
@@ -38,8 +44,13 @@ class _WorkoutDataService extends GymDataService {
 
   @override
   Future<void> cacheAssignedExercises(
-    List<AssignedExerciseModel> exercises,
-  ) async {}
+    List<AssignedExerciseModel> exercises, {
+    String? studentUid,
+  }) async {}
+
+  @override
+  Stream<List<MemberNoticeModel>> watchNoticesForStudent(String studentUid) =>
+      Stream.value([]);
 
   @override
   Future<List<WorkoutProgressLogModel>> getStudentProgressLogs(
@@ -69,6 +80,11 @@ class _WorkoutDataService extends GymDataService {
   ) async => {};
 
   @override
+  Future<Map<String, int>> getBookingCapacitiesForSlots(
+    List<String> slotIds,
+  ) async => {};
+
+  @override
   Future<Set<String>> getSuspendedClassesForDate(DateTime date) async => {};
 }
 
@@ -80,6 +96,51 @@ class _EmptyHolidayService extends ChileHolidayService {
 }
 
 void main() {
+  testWidgets('new members see an empty routine instead of sample exercises', (
+    WidgetTester tester,
+  ) async {
+    final storage = LocalStorageService();
+    final gymDataService = _WorkoutDataService(
+      storage,
+      AssignedExerciseModel(
+        id: 'unused',
+        studentUid: 'student-empty',
+        name: 'No debe aparecer',
+        muscleGroup: 'General',
+        targetSets: 4,
+        targetReps: '10',
+        assignedDate: DateTime.now(),
+      ),
+      noRoutine: true,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StudentHomeScreen(
+          user: const GymUserModel(
+            uid: 'student-empty',
+            email: 'empty@example.com',
+            displayName: 'Socio nuevo',
+          ),
+          authService: AuthService(storage),
+          gymDataService: gymDataService,
+          holidayService: _EmptyHolidayService(storage),
+          timerNotificationService: RestTimerNotificationService(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text(
+        'Aún no tienes una rutina asignada. Tu entrenador la cargará pronto.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('No debe aparecer'), findsNothing);
+    expect(find.text('INICIAR RUTINA'), findsNothing);
+  });
+
   testWidgets(
     'workout weight can be entered by keyboard and is saved locally',
     (WidgetTester tester) async {
@@ -139,6 +200,30 @@ void main() {
 
       expect(gymDataService.drafts, isNotEmpty);
       expect(gymDataService.drafts.last.sets.first.weightKg, 72.5);
+      gymDataService.assignedExercises.add([]);
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Aún no tienes una rutina asignada. Tu entrenador la cargará pronto.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Press banca'), findsNothing);
+      expect(find.text('Remo'), findsNothing);
+      final yesterday = DateTime.now().subtract(const Duration(days: 1));
+      gymDataService.assignedExercises.add([
+        AssignedExerciseModel(
+          id: 'yesterdays-exercise',
+          studentUid: 'student-1',
+          name: 'Rutina de ayer',
+          muscleGroup: 'General',
+          targetSets: 3,
+          targetReps: '10',
+          assignedDate: yesterday,
+        ),
+      ]);
+      await tester.pumpAndSettle();
+      expect(find.text('Rutina de ayer'), findsNothing);
       await gymDataService.assignedExercises.close();
     },
   );

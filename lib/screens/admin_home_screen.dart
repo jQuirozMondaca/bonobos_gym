@@ -38,6 +38,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   bool _savingMemberPlan = false;
   bool _deletingMember = false;
   bool _updatingClassSuspension = false;
+  bool _sendingNotice = false;
   String? _loadError;
   String? _dailyBookingsError;
   String? _bookingMigrationError;
@@ -49,9 +50,11 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   List<WorkoutProgressLogModel> _studentLogs = [];
   List<GymBookingModel> _dailyBookings = [];
   Set<String> _suspendedClassIds = {};
+  Map<String, int> _dailySlotCapacities = {};
   late DateTime _selectedBookingDate;
   int _dailyBookingsRequestId = 0;
   int _selectedAdminTab = 0;
+  String _noticeRecipientId = 'todos';
 
   // Controladores del formulario para asignar ejercicios
   final _formKey = GlobalKey<FormState>();
@@ -61,6 +64,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   final _weightController = TextEditingController(text: '40');
   final _notesController = TextEditingController();
   final _memberPlanController = TextEditingController();
+  final _noticeMessageController = TextEditingController();
   int _restSeconds = 120;
 
   @override
@@ -81,6 +85,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     _weightController.dispose();
     _notesController.dispose();
     _memberPlanController.dispose();
+    _noticeMessageController.dispose();
     super.dispose();
   }
 
@@ -96,6 +101,10 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       setState(() {
         _students = students;
         _selectedStudent = students.isNotEmpty ? students.first : null;
+        if (_noticeRecipientId != 'todos' &&
+            !students.any((student) => student.uid == _noticeRecipientId)) {
+          _noticeRecipientId = 'todos';
+        }
         _loadingStudents = false;
       });
       if (_selectedStudent != null) {
@@ -164,20 +173,158 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       final suspended = await widget.gymDataService.getSuspendedClassesForDate(
         date,
       );
+      final capacities = await widget.gymDataService
+          .getBookingCapacitiesForSlots(
+            GymSchedule.getSlotsForDate(date).map((slot) => slot.id).toList(),
+          );
       if (!mounted || requestId != _dailyBookingsRequestId) return;
       setState(() {
         _dailyBookings = bookings;
         _suspendedClassIds = suspended;
+        _dailySlotCapacities = capacities;
         _loadingDailyBookings = false;
       });
     } catch (error) {
       if (!mounted || requestId != _dailyBookingsRequestId) return;
       setState(() {
         _dailyBookings = [];
+        _dailySlotCapacities = {};
         _loadingDailyBookings = false;
         _dailyBookingsError = error.toString();
       });
     }
+  }
+
+  Future<void> _changeBookingCapacity(GymTimeSlot slot, int delta) async {
+    final currentCapacity = _dailySlotCapacities[slot.id] ?? slot.maxCapacity;
+    final reservationCount = _dailyBookings
+        .where((booking) => booking.slotId == slot.id)
+        .length;
+    final nextCapacity = currentCapacity + delta;
+    if (nextCapacity < reservationCount || nextCapacity < 1) return;
+    if (nextCapacity > 100) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('El aforo máximo permitido es 100.')),
+      );
+      return;
+    }
+
+    setState(() => _updatingClassSuspension = true);
+    try {
+      await widget.gymDataService.setBookingSlotCapacity(
+        slotId: slot.id,
+        maxCapacity: nextCapacity,
+      );
+      if (!mounted) return;
+      setState(() => _dailySlotCapacities[slot.id] = nextCapacity);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text('No se pudo cambiar el aforo: $error'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _updatingClassSuspension = false);
+    }
+  }
+
+  Future<void> _sendNotice() async {
+    final message = _noticeMessageController.text.trim();
+    if (message.isEmpty || _sendingNotice) return;
+    setState(() => _sendingNotice = true);
+    try {
+      await widget.gymDataService.sendMemberNotice(
+        message: message,
+        recipientId:
+            _students.any((student) => student.uid == _noticeRecipientId)
+            ? _noticeRecipientId
+            : 'todos',
+        author: widget.adminUser.displayName,
+      );
+      if (!mounted) return;
+      _noticeMessageController.clear();
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Aviso enviado ✓')));
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.dangerRed,
+          content: Text('No se pudo enviar el aviso: $error'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _sendingNotice = false);
+    }
+  }
+
+  Widget _buildInfoTab() {
+    final selectedRecipientExists = _students.any(
+      (student) => student.uid == _noticeRecipientId,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'INFO Y AVISOS',
+          style: Theme.of(context).textTheme.headlineMedium,
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Envía información importante a todos los socios o a una persona específica.',
+          style: TextStyle(color: AppTheme.textMuted),
+        ),
+        const SizedBox(height: 16),
+        DropdownButtonFormField<String>(
+          initialValue: _noticeRecipientId == 'todos' || selectedRecipientExists
+              ? _noticeRecipientId
+              : 'todos',
+          dropdownColor: AppTheme.surfaceDark,
+          decoration: const InputDecoration(labelText: 'Destinatario'),
+          items: [
+            const DropdownMenuItem(
+              value: 'todos',
+              child: Text('Todo el grupo'),
+            ),
+            ..._students.map(
+              (student) => DropdownMenuItem(
+                value: student.uid,
+                child: Text(
+                  '${student.displayName} · ${student.email}',
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+          ],
+          onChanged: (recipientId) {
+            if (recipientId != null) {
+              setState(() => _noticeRecipientId = recipientId);
+            }
+          },
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: _noticeMessageController,
+          minLines: 4,
+          maxLines: 8,
+          maxLength: 2000,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(
+            labelText: 'Mensaje',
+            hintText: 'Escribe aquí el aviso para los socios...',
+            alignLabelWithHint: true,
+          ),
+        ),
+        const SizedBox(height: 8),
+        ElevatedButton.icon(
+          onPressed: _sendingNotice ? null : _sendNotice,
+          icon: const Icon(Icons.send),
+          label: Text(_sendingNotice ? 'ENVIANDO...' : 'ENVIAR AVISO'),
+        ),
+      ],
+    );
   }
 
   DateTime _oneMonthAgo(DateTime today) {
@@ -251,29 +398,57 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
               final bookingCount = _dailyBookings
                   .where((booking) => booking.slotId == slot.id)
                   .length;
+              final maxCapacity =
+                  _dailySlotCapacities[slot.id] ?? slot.maxCapacity;
               return ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text('${slot.label} · ${slot.rangeText}'),
                 subtitle: Text(
-                  '${suspended ? 'Suspendido' : 'Activo'} · $bookingCount reservas',
+                  '${suspended ? 'Suspendido' : 'Activo'} · Aforo: $bookingCount / $maxCapacity',
                   style: TextStyle(
                     color: suspended
                         ? AppTheme.warningAmber
                         : AppTheme.textMuted,
                   ),
                 ),
-                trailing: IconButton(
-                  tooltip: suspended ? 'Reactivar bloque' : 'Suspender bloque',
-                  onPressed: _updatingClassSuspension || wholeDaySuspended
-                      ? null
-                      : () => _setClassSuspended(
-                          slotId: slot.id,
-                          suspended: !suspended,
-                        ),
-                  icon: Icon(
-                    suspended ? Icons.play_circle_outline : Icons.block,
-                    color: suspended ? AppTheme.acidLime : AppTheme.dangerRed,
-                  ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Reducir aforo',
+                      onPressed:
+                          _updatingClassSuspension ||
+                              maxCapacity <= bookingCount ||
+                              maxCapacity <= 1
+                          ? null
+                          : () => _changeBookingCapacity(slot, -1),
+                      icon: const Icon(Icons.remove_circle_outline),
+                    ),
+                    IconButton(
+                      tooltip: 'Aumentar aforo',
+                      onPressed: _updatingClassSuspension || maxCapacity >= 100
+                          ? null
+                          : () => _changeBookingCapacity(slot, 1),
+                      icon: const Icon(Icons.add_circle_outline),
+                    ),
+                    IconButton(
+                      tooltip: suspended
+                          ? 'Reactivar bloque'
+                          : 'Suspender bloque',
+                      onPressed: _updatingClassSuspension || wholeDaySuspended
+                          ? null
+                          : () => _setClassSuspended(
+                              slotId: slot.id,
+                              suspended: !suspended,
+                            ),
+                      icon: Icon(
+                        suspended ? Icons.play_circle_outline : Icons.block,
+                        color: suspended
+                            ? AppTheme.acidLime
+                            : AppTheme.dangerRed,
+                      ),
+                    ),
+                  ],
                 ),
               );
             }),
@@ -537,46 +712,49 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                         ? member.membershipPlan!
                         : 'Sin plan asignado',
                   ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        TextField(
-                          controller: _memberPlanController,
-                          maxLength: 100,
-                          decoration: const InputDecoration(
-                            labelText: 'Plan contratado',
-                            hintText: 'Ej.: Plan mensual, 3 veces por semana',
+                  if (widget.adminUser.isAdmin)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          TextField(
+                            controller: _memberPlanController,
+                            maxLength: 100,
+                            decoration: const InputDecoration(
+                              labelText: 'Plan contratado',
+                              hintText: 'Ej.: Plan mensual, 3 veces por semana',
+                            ),
                           ),
-                        ),
-                        ElevatedButton.icon(
-                          onPressed: _savingMemberPlan || _deletingMember
-                              ? null
-                              : _saveMemberPlan,
-                          icon: const Icon(Icons.save_outlined),
-                          label: Text(
-                            _savingMemberPlan ? 'GUARDANDO...' : 'GUARDAR PLAN',
+                          ElevatedButton.icon(
+                            onPressed: _savingMemberPlan || _deletingMember
+                                ? null
+                                : _saveMemberPlan,
+                            icon: const Icon(Icons.save_outlined),
+                            label: Text(
+                              _savingMemberPlan
+                                  ? 'GUARDANDO...'
+                                  : 'GUARDAR PLAN',
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 8),
-                        OutlinedButton.icon(
-                          onPressed: _savingMemberPlan || _deletingMember
-                              ? null
-                              : _confirmDeleteMember,
-                          icon: const Icon(Icons.delete_outline),
-                          label: Text(
-                            _deletingMember
-                                ? 'ELIMINANDO...'
-                                : 'ELIMINAR SOCIO',
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
+                            onPressed: _savingMemberPlan || _deletingMember
+                                ? null
+                                : _confirmDeleteMember,
+                            icon: const Icon(Icons.delete_outline),
+                            label: Text(
+                              _deletingMember
+                                  ? 'ELIMINANDO...'
+                                  : 'ELIMINAR SOCIO',
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppTheme.dangerRed,
+                            ),
                           ),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: AppTheme.dangerRed,
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -1163,9 +1341,14 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                   ],
                 ),
               )
-            : SingleChildScrollView(
+            : _selectedAdminTab == 2
+            ? SingleChildScrollView(
                 padding: const EdgeInsets.all(16),
                 child: _buildMembersTab(),
+              )
+            : SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: _buildInfoTab(),
               ),
       ),
       bottomNavigationBar: BottomNavigationBar(
@@ -1187,6 +1370,10 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
           BottomNavigationBarItem(
             icon: Icon(Icons.groups_outlined),
             label: 'Socios',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.campaign_outlined),
+            label: 'Info',
           ),
         ],
       ),

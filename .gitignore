@@ -67,3 +67,4 @@ app.*.map.json
 # Firebase emulator state and local report
 .firebase/
 /INFORME_CAMBIOS.md
+/mejoras.md

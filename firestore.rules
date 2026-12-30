@@ -17,6 +17,13 @@ service cloud.firestore {
           .data.role == 'admin';
     }
 
+    function isCoach() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid))
+          .data.role in ['admin', 'coach', 'entrenador'];
+    }
+
     function deletedUserPath(uid) {
       return /databases/$(database)/documents/deleted_users/$(uid);
     }
@@ -36,6 +43,15 @@ service cloud.firestore {
 
     function bookingCountPath(slotId) {
       return /databases/$(database)/documents/booking_slot_counts/$(slotId);
+    }
+
+    function bookingCapacityPath(slotId) {
+      return /databases/$(database)/documents/booking_slot_capacities/$(slotId);
+    }
+
+    function maxCapacityForSlot(slotId) {
+      let path = bookingCapacityPath(slotId);
+      return exists(path) ? get(path).data.maxCapacity : 12;
     }
 
     function bookingCountsMigrationPath() {
@@ -71,7 +87,7 @@ service cloud.firestore {
       let oldCount = exists(path) ? get(path).data.reservedCount : 0;
       return existsAfter(path)
         && getAfter(path).data.reservedCount == oldCount + 1
-        && getAfter(path).data.reservedCount <= 12
+        && getAfter(path).data.reservedCount <= maxCapacityForSlot(slotId)
         && hasMatchingBookingAfter(slotId, bookingId);
     }
 
@@ -140,8 +156,8 @@ service cloud.firestore {
 
     match /users/{uid} {
       allow get: if (isOwner(uid) && !exists(deletedUserPath(uid)))
-        || isAdmin();
-      allow list: if isAdmin();
+        || isCoach();
+      allow list: if isCoach();
 
       allow create: if isOwner(uid)
         && request.resource.data.keys().hasAll([
@@ -214,35 +230,35 @@ service cloud.firestore {
     }
 
     match /assigned_exercises/{exerciseId} {
-      allow get, list: if isAdmin()
+      allow get, list: if isCoach()
         || (signedIn() && resource.data.studentUid == request.auth.uid);
-      allow create, update: if isAdmin()
+      allow create, update: if isCoach()
         && request.resource.data.id == exerciseId
         && request.resource.data.studentUid is string;
-      allow delete: if isAdmin();
+      allow delete: if isCoach();
     }
 
     match /workout_logs/{logId} {
-      allow get, list: if isAdmin()
+      allow get, list: if isCoach()
         || (signedIn() && resource.data.studentUid == request.auth.uid);
-      allow create: if isAdmin()
+      allow create: if isCoach()
         || (
           activeStudent(request.resource.data.studentUid)
           && request.resource.data.id == logId
         );
-      allow update: if isAdmin()
+      allow update: if isCoach()
         || (
           activeStudent(resource.data.studentUid)
           && resource.data.studentUid == request.auth.uid
           && request.resource.data.studentUid == resource.data.studentUid
           && request.resource.data.id == logId
         );
-      allow delete: if isAdmin()
+      allow delete: if isCoach()
         || (signedIn() && resource.data.studentUid == request.auth.uid);
     }
 
     match /bookings/{bookingId} {
-      allow get: if isAdmin()
+      allow get: if isCoach()
         || (
           signedIn()
           && (
@@ -250,7 +266,7 @@ service cloud.firestore {
             || resource.data.studentUid == request.auth.uid
           )
         );
-      allow list: if isAdmin()
+      allow list: if isCoach()
         || (signedIn() && resource.data.studentUid == request.auth.uid);
       allow create: if signedIn() && validBookingCreate(bookingId);
       allow delete: if signedIn()
@@ -263,14 +279,14 @@ service cloud.firestore {
       allow get, list: if signedIn();
 
       allow create: if (
-          isAdmin() && !exists(bookingCountsMigrationPath())
+          isCoach() && !exists(bookingCountsMigrationPath())
         )
         || (
           signedIn()
           && request.resource.data.keys().hasOnly(['reservedCount'])
           && request.resource.data.reservedCount is int
           && request.resource.data.reservedCount == 1
-          && request.resource.data.reservedCount <= 12
+          && request.resource.data.reservedCount <= maxCapacityForSlot(slotId)
           && hasMatchingBookingAfter(
             slotId,
             bookingIdForCurrentUser(slotId)
@@ -278,7 +294,7 @@ service cloud.firestore {
         );
 
       allow update: if (
-          isAdmin() && !exists(bookingCountsMigrationPath())
+          isCoach() && !exists(bookingCountsMigrationPath())
         )
         || (
           signedIn()
@@ -286,7 +302,7 @@ service cloud.firestore {
           && request.resource.data.reservedCount is int
           && request.resource.data.reservedCount
             == resource.data.reservedCount + 1
-          && request.resource.data.reservedCount <= 12
+          && request.resource.data.reservedCount <= maxCapacityForSlot(slotId)
           && hasMatchingBookingAfter(
             slotId,
             bookingIdForCurrentUser(slotId)
@@ -307,7 +323,7 @@ service cloud.firestore {
 
     match /suspended_classes/{classId} {
       allow get, list: if signedIn();
-      allow create, update: if isAdmin()
+      allow create, update: if isCoach()
         && request.resource.data.keys().hasOnly([
           'dateKey',
           'slotId',
@@ -316,13 +332,75 @@ service cloud.firestore {
         && request.resource.data.dateKey is string
         && request.resource.data.slotId is string
         && request.resource.data.suspendedAt is timestamp;
-      allow delete: if isAdmin();
+      allow delete: if isCoach();
+    }
+
+    match /booking_slot_capacities/{slotId} {
+      allow get, list: if signedIn();
+      allow create, update: if isCoach()
+        && request.resource.data.keys().hasOnly(['maxCapacity'])
+        && request.resource.data.maxCapacity is int
+        && request.resource.data.maxCapacity >= 1
+        && request.resource.data.maxCapacity <= 100
+        && request.resource.data.maxCapacity
+          >= (
+            exists(bookingCountPath(slotId))
+              ? get(bookingCountPath(slotId)).data.reservedCount
+              : 0
+          );
+      allow delete: if isCoach();
+    }
+
+    match /avisos/{noticeId} {
+      allow get, list: if isCoach()
+        || (
+          signedIn()
+          && resource.data.destinatarioId in [request.auth.uid, 'todos']
+        );
+      allow create: if isCoach()
+        && request.resource.data.keys().hasOnly([
+          'mensaje',
+          'destinatarioId',
+          'fecha',
+          'autor',
+          'leido'
+        ])
+        && request.resource.data.mensaje is string
+        && request.resource.data.mensaje.size() > 0
+        && request.resource.data.mensaje.size() <= 2000
+        && request.resource.data.destinatarioId is string
+        && request.resource.data.fecha == request.time
+        && request.resource.data.autor is string
+        && request.resource.data.leido == false;
+      allow update, delete: if false;
+
+      match /lecturas/{uid} {
+        allow get: if isCoach() || (signedIn() && request.auth.uid == uid);
+        allow create, update: if signedIn()
+          && request.auth.uid == uid
+          && get(/databases/$(database)/documents/avisos/$(noticeId))
+            .data.destinatarioId in [uid, 'todos']
+          && request.resource.data.keys().hasOnly(['leido', 'fecha'])
+          && request.resource.data.leido == true
+          && request.resource.data.fecha == request.time;
+        allow delete: if false;
+      }
+    }
+
+    match /users/{uid}/fcm_tokens/{tokenId} {
+      allow get, list: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['token', 'updatedAt'])
+        && request.resource.data.token is string
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if signedIn() && request.auth.uid == uid;
     }
 
     match /app_metadata/booking_counts_v1 {
       allow get: if signedIn();
       allow list: if false;
-      allow create, update: if isAdmin()
+      allow create, update: if isCoach()
         && request.resource.data.keys().hasOnly(['completedAt']);
       allow delete: if false;
     }

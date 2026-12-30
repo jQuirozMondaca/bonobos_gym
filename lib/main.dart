@@ -12,6 +12,7 @@ import 'services/auth_service.dart';
 import 'services/chile_holiday_service.dart';
 import 'services/gym_data_service.dart';
 import 'services/local_storage_service.dart';
+import 'services/push_notification_service.dart';
 import 'services/rest_timer_notification_service.dart';
 
 /// Punto de entrada principal de Bonobos Gym para web, iOS y Android.
@@ -39,6 +40,7 @@ Future<void> main() async {
   final gymDataService = GymDataService(localStorage);
   final holidayService = ChileHolidayService(localStorage);
   final timerNotificationService = RestTimerNotificationService();
+  final pushNotificationService = PushNotificationService();
 
   runApp(
     BonobosGymApp(
@@ -47,6 +49,7 @@ Future<void> main() async {
       gymDataService: gymDataService,
       holidayService: holidayService,
       timerNotificationService: timerNotificationService,
+      pushNotificationService: pushNotificationService,
     ),
   );
 }
@@ -57,6 +60,7 @@ class BonobosGymApp extends StatelessWidget {
   final GymDataService gymDataService;
   final ChileHolidayService holidayService;
   final RestTimerNotificationService timerNotificationService;
+  final PushNotificationService? pushNotificationService;
 
   const BonobosGymApp({
     super.key,
@@ -65,6 +69,7 @@ class BonobosGymApp extends StatelessWidget {
     required this.gymDataService,
     required this.holidayService,
     required this.timerNotificationService,
+    this.pushNotificationService,
   });
 
   @override
@@ -154,7 +159,7 @@ class BonobosGymApp extends StatelessWidget {
             }
 
             final currentProfile = profileSnapshot.data!;
-            if (currentProfile.isAdmin) {
+            if (currentProfile.isCoach) {
               return AdminHomeScreen(
                 adminUser: currentProfile,
                 authService: authService,
@@ -168,6 +173,7 @@ class BonobosGymApp extends StatelessWidget {
               gymDataService: gymDataService,
               holidayService: holidayService,
               timerNotificationService: timerNotificationService,
+              pushNotificationService: pushNotificationService,
             );
           },
         );

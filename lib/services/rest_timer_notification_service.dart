@@ -94,16 +94,18 @@ class RestTimerNotificationService {
       title: 'Descanso terminado',
       body: '¡A seguir entrenando!',
       scheduledDate: timezone.TZDateTime.from(fireAt, timezone.local),
-      notificationDetails: const NotificationDetails(
+      notificationDetails: NotificationDetails(
         android: AndroidNotificationDetails(
           _channelId,
           'Temporizador de descanso',
           channelDescription: 'Aviso cuando termina el descanso del ejercicio',
           importance: Importance.max,
           priority: Priority.high,
+          enableVibration: true,
+          vibrationPattern: Int64List.fromList([0, 650, 250, 650, 250, 650]),
           sound: RawResourceAndroidNotificationSound('gorila'),
         ),
-        iOS: DarwinNotificationDetails(
+        iOS: const DarwinNotificationDetails(
           presentAlert: true,
           presentBanner: true,
           presentList: true,

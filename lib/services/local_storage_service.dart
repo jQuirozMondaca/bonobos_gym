@@ -87,13 +87,14 @@ class LocalStorageService {
   // ---------------------------------------------------------------------------
 
   Future<void> saveAssignedExercises(
-    List<AssignedExerciseModel> exercises,
-  ) async {
-    if (exercises.isEmpty) return;
+    List<AssignedExerciseModel> exercises, {
+    String? studentUid,
+  }) async {
+    final ownerUid = studentUid ?? exercises.firstOrNull?.studentUid;
+    if (ownerUid == null) return;
 
     final box = Hive.box<String>(_exercisesBoxName);
-    final studentUid = exercises.first.studentUid;
-    final previousForStudent = getAssignedExercises(studentUid: studentUid);
+    final previousForStudent = getAssignedExercises(studentUid: ownerUid);
     for (final exercise in previousForStudent) {
       await box.delete(exercise.id);
     }

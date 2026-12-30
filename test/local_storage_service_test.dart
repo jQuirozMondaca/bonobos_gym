@@ -59,6 +59,23 @@ void main() {
     },
   );
 
+  test('an empty remote routine clears the student routine cache', () async {
+    final exercise = AssignedExerciseModel(
+      id: 'stale-exercise',
+      studentUid: 'student-a',
+      name: 'Rutina vieja',
+      muscleGroup: 'General',
+      targetSets: 3,
+      targetReps: '10',
+      assignedDate: DateTime(2026),
+    );
+    await storage.saveAssignedExercises([exercise]);
+
+    await storage.saveAssignedExercises([], studentUid: 'student-a');
+
+    expect(storage.getAssignedExercises(studentUid: 'student-a'), isEmpty);
+  });
+
   test('booking cancellation can be queued and removed', () async {
     await storage.addPendingBookingCancellation('booking-1', slotId: 'slot-1');
     expect(storage.getPendingBookingCancellations(), {'booking-1': 'slot-1'});

@@ -9,7 +9,7 @@ cronómetro de descanso y perfil de usuario.
 - Flutter y Dart compatibles con las versiones declaradas en `pubspec.yaml`.
 - Un proyecto Firebase con Authentication, Cloud Firestore y Cloud Storage.
 - Reglas de Firestore que validen identidad, propiedad de datos y permisos de
-  administrador.
+  administración/coach.
 
 ## Desarrollo
 
@@ -46,9 +46,10 @@ firebase deploy --only firestore:rules,storage --project bonobos-gym
 
 El despliegue reemplaza las reglas remotas actuales. El propietario del proyecto
 debe revisar el diff y confirmar el proyecto antes de ejecutar ese comando.
-Para habilitar el panel, registra la cuenta que será administradora y cambia
-manualmente `users/{uid}.role` a `admin` desde Firebase Console. Las reglas no
-permiten que un usuario se asigne ese rol desde la aplicación.
+Para habilitar el panel, cambia manualmente `users/{uid}.role` a `admin` o
+`coach` desde Firebase Console. También se reconoce el valor histórico
+`entrenador`. Las reglas no permiten que un usuario se asigne esos roles desde
+la aplicación.
 
 En la ficha de socios, el administrador puede asignar o quitar el plan
 contratado. Solo puede eliminar socios sin reservas ni registros de
@@ -63,10 +64,12 @@ Las reservas usan la colección `bookings` y la colección auxiliar
 `booking_slot_counts`. Al abrir el panel de administración se migran una sola
 vez los conteos de las reservas antiguas, sin borrar esos documentos. Después,
 las reservas y los conteos se actualizan en una transacción de Firestore. La
-migración requiere reglas de administrador; los alumnos solo pueden leer los
-conteos agregados y sus propias reservas. El aforo máximo es de 12 personas por
-bloque. El administrador puede suspender un bloque o todas las clases del día;
-las reglas de Firestore también rechazan reservas nuevas en clases suspendidas.
+migración requiere reglas de coach; los alumnos solo pueden leer los conteos
+agregados y sus propias reservas. El aforo parte de 12 personas por bloque y
+administradores/coaches pueden ajustarlo entre 1 y 100 sin bajar de las reservas
+existentes. También pueden suspender un bloque o todas las clases del día; las
+reglas rechazan reservas nuevas que excedan el aforo o sean para clases
+suspendidas.
 
 Los pesos y repeticiones se editan desde el teclado y se guardan localmente
 mientras se entrena, incluso si se cierra la app. Cada ejercicio tiene cuatro
@@ -74,9 +77,36 @@ series; en el primero, las tres iniciales se identifican como aproximación y
 la última, junto con las series de los demás ejercicios, como trabajo. El socio
 puede iniciar y finalizar la rutina para registrar el tiempo de la sesión. El
 perfil muestra el máximo de peso y las repeticiones de la última sesión, además
-de los avances del último mes (incluido el día actual); el administrador
-también puede consultar ese historial. Las rutinas que agrega administración
-aparecen en la app del socio en tiempo real.
+de los avances del último mes (incluido el día actual); administración/coach
+también puede consultar ese historial. La pestaña de ejercicios solo muestra
+asignaciones de la fecha actual, se limpia al cambiar el día y ofrece un estado
+vacío si no hay rutina. Las rutinas aparecen en tiempo real.
+
+## Avisos y notificaciones push
+
+La pestaña `Info` permite enviar avisos a todos los socios o a uno específico.
+El socio recibe un diálogo en tiempo real y el estado leído se guarda por socio
+en `avisos/{avisoId}/lecturas/{uid}`. En Android/iOS la app solicita permiso
+push, registra tokens FCM en `users/{uid}/fcm_tokens` y muestra notificaciones
+locales cuando llegan mensajes con la app en primer plano.
+
+Para enviar push cuando se crea un aviso, configura el backend:
+
+1. Despliega las reglas actualizadas y activa Firebase Cloud Messaging.
+2. En Android, verifica Google Services y los permisos de notificaciones. En
+   iOS, configura APNs en Firebase y habilita Push Notifications en Xcode.
+3. Crea una Cloud Function con Admin SDK que escuche `avisos/{avisoId}`. Para
+   `destinatarioId == "todos"`, consulta los usuarios con rol `student`; para
+   un UID, consulta solo ese usuario.
+4. Lee sus tokens de `users/{uid}/fcm_tokens` y envía un mensaje FCM con título
+   `Aviso del entrenador`, cuerpo `mensaje` y `noticeId` en `data`. Elimina
+   tokens que FCM marque como inválidos y divide los envíos en lotes de hasta
+   500 tokens.
+5. Despliega la función con `firebase deploy --only functions`.
+
+El envío FCM no se hace desde Flutter para no exponer credenciales de servidor.
+La Web necesita además una clave VAPID y un service worker de Firebase
+Messaging; el registro push cliente actual está habilitado para Android e iOS.
 
 ## Firma Android de producción
 
